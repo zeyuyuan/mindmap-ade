@@ -322,10 +322,43 @@ struct TerminalDivider: NSViewRepresentable {
         var terminalWidth: CGFloat = 0
         var resize: ((CGFloat) -> Void)?
         private var dragOrigin: (x: CGFloat, width: CGFloat)?
+        private var isHovered = false
+        private var tracking: NSTrackingArea?
+
+        override func updateTrackingAreas() {
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(
+                rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+            addTrackingArea(area)
+            tracking = area
+            super.updateTrackingAreas()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            isHovered = true
+            needsDisplay = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            isHovered = false
+            needsDisplay = true
+        }
 
         override func draw(_ dirtyRect: NSRect) {
-            NSColor.separatorColor.setFill()
-            CGRect(x: bounds.midX, y: 0, width: CanvasStyle.borderWidth, height: bounds.height).fill()
+            let active = isHovered || dragOrigin != nil
+            (active ? NSColor.controlAccentColor.withAlphaComponent(0.55) : NSColor.separatorColor).setFill()
+            CGRect(
+                x: bounds.midX - CanvasStyle.borderWidth / 2, y: 0, width: CanvasStyle.borderWidth,
+                height: bounds.height
+            )
+            .fill()
+            if active {
+                let pillHeight: CGFloat = min(32, max(12, bounds.height - 24))
+                let pillRect = CGRect(
+                    x: bounds.midX - 1.5, y: bounds.midY - pillHeight / 2, width: 3, height: pillHeight)
+                NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+                NSBezierPath(roundedRect: pillRect, xRadius: 1.5, yRadius: 1.5).fill()
+            }
         }
 
         override func resetCursorRects() {
@@ -346,6 +379,7 @@ struct TerminalDivider: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             dragOrigin = (event.locationInWindow.x, terminalWidth)
+            needsDisplay = true
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -353,6 +387,9 @@ struct TerminalDivider: NSViewRepresentable {
             resize?(origin.width + origin.x - event.locationInWindow.x)
         }
 
-        override func mouseUp(with event: NSEvent) { dragOrigin = nil }
+        override func mouseUp(with event: NSEvent) {
+            dragOrigin = nil
+            needsDisplay = true
+        }
     }
 }

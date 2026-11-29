@@ -7,8 +7,13 @@ struct AgentBranchSummary {
         let state: AgentRun.State
     }
 
+    enum Tone {
+        case active, failed, interrupted
+    }
+
     let entries: [Entry]
     let label: String
+    let tone: Tone
     let width: CGFloat
 
     private init(entries: [Entry]) {
@@ -16,14 +21,22 @@ struct AgentBranchSummary {
         let active = entries.count { $0.state.isActive }
         let failed = entries.count { $0.state == .failed }
         let interrupted = entries.count { $0.state == .interrupted }
+        if failed > 0 {
+            tone = .failed
+        } else if active > 0 {
+            tone = .active
+        } else {
+            tone = .interrupted
+        }
         label = [
             active == 0 ? nil : "\(active) active",
             failed == 0 ? nil : "\(failed) failed",
             interrupted == 0 ? nil : "\(interrupted) interrupted",
         ].compactMap { $0 }.joined(separator: " · ")
+        let dotInset = CanvasStyle.agentSummaryDotSize + CanvasStyle.agentSummaryDotGap
         width =
             ceil((label as NSString).size(withAttributes: [.font: CanvasStyle.agentSummaryFont]).width)
-            + CanvasStyle.agentSummaryPadding * 2
+            + CanvasStyle.agentSummaryPadding * 2 + dotInset
     }
 
     static func make(

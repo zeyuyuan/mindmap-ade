@@ -29,6 +29,7 @@ struct BoardFindBar: View {
 
     var body: some View {
         let request = request
+        let shape = RoundedRectangle(cornerRadius: CanvasStyle.findBarCornerRadius, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: CanvasStyle.findRowPadding) {
                 TopicSearchField(
@@ -38,9 +39,11 @@ struct BoardFindBar: View {
                 Button("Close Find", systemImage: "xmark", action: actions.closeFind)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                    .controlSize(.small)
                     .help("Close Find (Esc)")
             }
-            .padding(CanvasStyle.findBarPadding)
+            .padding(.horizontal, CanvasStyle.findBarPadding)
+            .padding(.vertical, CanvasStyle.findRowPadding)
             if !request.query.isEmpty {
                 Divider()
                 if let currentResults {
@@ -50,12 +53,13 @@ struct BoardFindBar: View {
                         resultList(currentResults)
                     }
                 } else {
-                    ProgressView().controlSize(.small).padding(CanvasStyle.findRowPadding)
+                    ProgressView().controlSize(.small).padding(CanvasStyle.findBarPadding)
                 }
             }
         }
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .frame(maxWidth: CanvasStyle.findBarWidth)
+        .clipShape(shape)
+        .glassEffect(.regular, in: shape)
         .task(id: request) {
             moreTask?.cancel()
             moreTask = nil
@@ -87,7 +91,7 @@ struct BoardFindBar: View {
         let rowCount = results.matches.count + (results.next == nil ? 0 : 1)
         return ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 2) {
                     ForEach(results.matches) { match in
                         if let node = session.board.nodes[match.id] {
                             resultRow(node, match: match)
@@ -100,9 +104,13 @@ struct BoardFindBar: View {
                             .frame(maxWidth: .infinity, minHeight: CanvasStyle.findResultRowHeight)
                     }
                 }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 6)
             }
             .frame(
-                height: min(CGFloat(rowCount) * CanvasStyle.findResultRowHeight, CanvasStyle.findResultsMaximumHeight)
+                height: min(
+                    CGFloat(rowCount) * CanvasStyle.findResultRowHeight + 12,
+                    CanvasStyle.findResultsMaximumHeight)
             )
             .onChange(of: selectedID) { _, id in
                 if let id { scroll.scrollTo(id) }
@@ -113,24 +121,26 @@ struct BoardFindBar: View {
     private func resultRow(_ node: MapNode, match: MapSearch.Match) -> some View {
         let location = path(to: node.id)
         let isSelected = selectedID == match.id
+        let rowShape = RoundedRectangle(cornerRadius: CanvasStyle.findRowCornerRadius, style: .continuous)
         return Button {
             selectedID = node.id
             actions.showFindResult(node.id)
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(node.title).lineLimit(1)
                 if !location.isEmpty {
                     Text(location).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 }
             }
-            .padding(.horizontal, CanvasStyle.findBarPadding)
-            .frame(maxWidth: .infinity, minHeight: CanvasStyle.findResultRowHeight, alignment: .leading)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: CanvasStyle.findResultRowHeight - 2, alignment: .leading)
+            .contentShape(rowShape)
         }
         .buttonStyle(.plain)
         .background(
             isSelected
-                ? Color(nsColor: .selectedContentBackgroundColor).opacity(CanvasStyle.findSelectionOpacity) : .clear
+                ? Color(nsColor: .selectedContentBackgroundColor).opacity(CanvasStyle.findSelectionOpacity) : .clear,
+            in: rowShape
         )
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(match.snippet)

@@ -19,27 +19,34 @@ final class TopicLayer {
     let layer = CALayer()
     private let text = TopicTextRenderer()
     private var iconLayer: CALayer?
+    private var agentStatusDot: CALayer?
     private var agentEditDeadline: ContinuousClock.Instant?
     private var agentEditTint: CGColor?
     private var detailRenderer: TopicTextRenderer?
     private var previousDetail: String?
     private var previousDetailColor: CGColor?
+    private var previousDetailIsGitChanges = false
     private var attributedDetail = NSAttributedString(string: "")
     private let disclosureLayer = CAShapeLayer()
     private let disclosureGlyph = CAShapeLayer()
     private let disclosureCount = TopicTextRenderer()
     private var previousText: String?
-    private var previousRoot = false
+    private var previousDepth = -1
+    private var previousIsResource = false
     private var previousColor: CGColor?
     private var attributedTitle = NSAttributedString(string: "")
     private var previousCount = -1
     private var previousCountColor: CGColor?
     private var attributedCount = NSAttributedString(string: "")
     private var agentSummaryText: TopicTextRenderer?
+    private var agentSummaryDot: CALayer?
+    private var previousShadowBounds = CGRect.zero
+    private var previousShadowRadius: CGFloat = -1
 
     init() {
         layer.anchorPoint = .zero
         layer.cornerRadius = CanvasStyle.nodeRadius
+        layer.cornerCurve = .continuous
         disclosureLayer.lineWidth = CanvasStyle.borderWidth
         disclosureGlyph.fillColor = nil
         disclosureGlyph.lineWidth = CanvasStyle.edgeWidth
@@ -55,31 +62,46 @@ final class TopicLayer {
     }
 
     func configure(
-        node: MapNode, descendantCount: Int, isCollapsed: Bool, root: Bool, selected: Bool,
-        scale: CGFloat, contentsScale: CGFloat, runtimeDetail: String?, resourceIcon: CGImage?, isEditingTitle: Bool,
-        agentSummary: AgentBranchSummary?
+        node: MapNode, depth: Int, descendantCount: Int, isCollapsed: Bool, selected: Bool,
+        isHovered: Bool, showsExpandedDisclosure: Bool, isDisclosureHovered: Bool,
+        scale: CGFloat, contentsScale: CGFloat, runtimeDetail: String?, resourceIcon: CGImage?,
+        resourceTileColor: CGColor?, isEditingTitle: Bool,
+        agentRunState: AgentRun.State?, agentSummary: AgentBranchSummary?
     ) {
         let title = node.title
         let detail = runtimeDetail ?? node.detail
-        let isResource = node.content.kind != .text
-        let emphasizesTitle = root || isResource
+        let kind = node.content.kind
+        let isResource = kind != .text
+        let root = depth == 0
+        let radius = CanvasStyle.nodeCornerRadius(root: root, isResource: isResource)
+        if layer.cornerRadius != radius { layer.cornerRadius = radius }
+
         let foreground = (node.text.isEmpty && !isResource ? NSColor.secondaryLabelColor : .labelColor).cgColor
-        if previousText != title || previousRoot != emphasizesTitle || previousColor != foreground {
+        if previousText != title || previousDepth != depth || previousIsResource != isResource
+            || previousColor != foreground
+        {
             attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [
-                    .font: CanvasStyle.font(root: emphasizesTitle),
+                    .font: CanvasStyle.font(depth: depth, isResource: isResource),
                     .foregroundColor: NSColor(cgColor: foreground) ?? .labelColor,
                 ])
             previousText = title
-            previousRoot = emphasizesTitle
+            previousDepth = depth
+            previousIsResource = isResource
             previousColor = foreground
         }
+
         let bounds = layer.bounds
+        let hidesText = scale < CanvasStyle.textDetailScale
+        let showsAgentDot = kind == .agent && agentRunState != nil && !hidesText
         let textX = MapMetrics.horizontalPadding + (isResource ? MapMetrics.resourceIconInset : 0)
+        let statusTrailingInset: CGFloat =
+            showsAgentDot ? CanvasStyle.agentStatusDotSize + CanvasStyle.agentStatusDotGap : 0
         let trailingPadding =
-            isResource ? MapMetrics.horizontalPadding : MapMetrics.textTrailingPadding(at: bounds.height)
-        let textWidth = bounds.width - textX - trailingPadding
+            (isResource ? MapMetrics.horizontalPadding : MapMetrics.textTrailingPadding(at: bounds.height))
+            + statusTrailingInset
+        let textWidth = max(1, bounds.width - textX - trailingPadding)
         let titleHeight =
             isResource
             ? bounds.height - MapMetrics.resourceDetailHeight - MapMetrics.verticalPadding * 2 : bounds.height
@@ -87,9 +109,11 @@ final class TopicLayer {
         text.configure(
             attributedTitle, size: CGSize(width: textWidth, height: titleHeight),
             contentsScale: contentsScale, padding: titlePadding, followsEditorLayout: !isResource)
-        let hidesText = scale < CanvasStyle.textDetailScale
         text.layer.isHidden = hidesText || isEditingTitle
-        configureIcon(resourceIcon)
+
+        configureIcon(resourceIcon, tileColor: resourceTileColor)
+        configureAgentStatusDot(showsAgentDot ? agentRunState : nil)
+
         if isResource {
             text.layer.frame.origin.y = detail == nil ? (bounds.height - titleHeight) / 2 : MapMetrics.verticalPadding
         }
@@ -100,37 +124,68 @@ final class TopicLayer {
                 detailRenderer = renderer
             }
             let color = NSColor.secondaryLabelColor.cgColor
-            if previousDetail != detail || previousDetailColor != color {
-                attributedDetail = NSAttributedString(
-                    string: detail,
-                    attributes: [
-                        .font: NSFont.systemFont(ofSize: 11),
-                        .foregroundColor: NSColor(cgColor: color) ?? .secondaryLabelColor,
-                    ])
+            let isGitChanges = kind == .gitChanges
+            if previousDetail != detail || previousDetailColor != color || previousDetailIsGitChanges != isGitChanges {
+                attributedDetail = Self.makeAttributedDetail(detail, isGitChanges: isGitChanges)
                 previousDetail = detail
                 previousDetailColor = color
+                previousDetailIsGitChanges = isGitChanges
             }
+            let detailWidth = max(1, bounds.width - textX - MapMetrics.horizontalPadding)
             renderer.configure(
-                attributedDetail, size: CGSize(width: textWidth, height: MapMetrics.resourceDetailHeight),
+                attributedDetail, size: CGSize(width: detailWidth, height: MapMetrics.resourceDetailHeight),
                 contentsScale: contentsScale, padding: CGSize(width: textX, height: 0))
             renderer.layer.frame.origin.y = MapMetrics.verticalPadding + titleHeight
             renderer.layer.isHidden = hidesText
         } else {
             detailRenderer?.layer.isHidden = true
         }
-        layer.borderColor =
-            (selected ? NSColor.controlAccentColor : root ? NSColor.secondaryLabelColor : .separatorColor).cgColor
+
+        let borderColor: NSColor
+        if selected {
+            borderColor = .controlAccentColor
+        } else if isHovered {
+            borderColor = CanvasStyle.cardHoverBorderColor
+        } else if root && !isResource {
+            borderColor = CanvasStyle.rootCardBorderColor
+        } else if depth >= 2 && !isResource {
+            borderColor = CanvasStyle.leafCardBorderColor
+        } else {
+            borderColor = CanvasStyle.cardBorderColor
+        }
+        layer.borderColor = borderColor.cgColor
         layer.borderWidth =
             isEditingTitle && !isResource
             ? 0 : (selected ? CanvasStyle.selectedBorderWidth : CanvasStyle.borderWidth) / max(scale, 0.5)
-        let hidesDisclosure = node.children.isEmpty || scale < CanvasStyle.textDetailScale
-        disclosureLayer.isHidden = hidesDisclosure
-        disclosureGlyph.isHidden = hidesDisclosure || isCollapsed
-        disclosureCount.layer.isHidden = hidesDisclosure || !isCollapsed
-        disclosureLayer.fillColor = NSColor.controlBackgroundColor.cgColor
-        disclosureLayer.strokeColor = NSColor.separatorColor.cgColor
-        disclosureGlyph.strokeColor = NSColor.secondaryLabelColor.cgColor
-        if !hidesDisclosure {
+
+        configureElevation(
+            bounds: bounds, radius: radius, depth: depth, isResource: isResource,
+            selected: selected, isHovered: isHovered, hidden: hidesText || (isEditingTitle && !isResource))
+
+        let hasChildren = !node.children.isEmpty
+        let showsDisclosure = hasChildren && !hidesText && (isCollapsed || showsExpandedDisclosure)
+        disclosureLayer.isHidden = !showsDisclosure
+        disclosureGlyph.isHidden = !showsDisclosure || isCollapsed
+        disclosureCount.layer.isHidden = !showsDisclosure || !isCollapsed
+
+        let disclosureFill: NSColor
+        let disclosureStroke: NSColor
+        let disclosureForeground: NSColor
+        if isDisclosureHovered {
+            disclosureFill =
+                CanvasStyle.cardBackgroundColor.blended(withFraction: 0.14, of: .controlAccentColor)
+                ?? CanvasStyle.cardBackgroundColor
+            disclosureStroke = .controlAccentColor
+            disclosureForeground = .controlAccentColor
+        } else {
+            disclosureFill = CanvasStyle.cardBackgroundColor
+            disclosureStroke = CanvasStyle.cardBorderColor
+            disclosureForeground = .secondaryLabelColor
+        }
+        disclosureLayer.fillColor = disclosureFill.cgColor
+        disclosureLayer.strokeColor = disclosureStroke.cgColor
+        disclosureGlyph.strokeColor = disclosureForeground.cgColor
+        if showsDisclosure {
             let frame = CanvasStyle.disclosureFrame(for: bounds, hiddenCount: isCollapsed ? descendantCount : 0)
             disclosureLayer.frame = frame
             disclosureGlyph.frame = frame
@@ -143,15 +198,16 @@ final class TopicLayer {
             path.move(to: CGPoint(x: center.x - CanvasStyle.disclosureGlyphRadius, y: center.y))
             path.addLine(to: CGPoint(x: center.x + CanvasStyle.disclosureGlyphRadius, y: center.y))
             if isCollapsed {
-                let countColor = NSColor.secondaryLabelColor.cgColor
+                let countColor = disclosureForeground.cgColor
                 if previousCount != descendantCount || previousCountColor != countColor {
                     let paragraph = NSMutableParagraphStyle()
                     paragraph.alignment = .center
+                    let resolvedCountColor = NSColor(cgColor: countColor) ?? disclosureForeground
                     attributedCount = NSAttributedString(
                         string: String(descendantCount),
                         attributes: [
                             .font: CanvasStyle.disclosureCountFont,
-                            .foregroundColor: NSColor(cgColor: countColor) ?? .secondaryLabelColor,
+                            .foregroundColor: resolvedCountColor,
                             .paragraphStyle: paragraph,
                         ])
                     previousCount = descendantCount
@@ -166,8 +222,119 @@ final class TopicLayer {
             disclosureGlyph.path = path
         }
         configureAgentSummary(
-            hidesDisclosure || !isCollapsed ? nil : agentSummary, hiddenCount: descendantCount,
+            !hasChildren || hidesText || !isCollapsed ? nil : agentSummary, hiddenCount: descendantCount,
             contentsScale: contentsScale)
+    }
+
+    private static func makeAttributedDetail(_ detail: String, isGitChanges: Bool) -> NSAttributedString {
+        let baseFont = NSFont.systemFont(ofSize: 11)
+        let resolvedSecondary = NSColor(cgColor: NSColor.secondaryLabelColor.cgColor) ?? .secondaryLabelColor
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: resolvedSecondary,
+        ]
+        guard isGitChanges else { return NSAttributedString(string: detail, attributes: baseAttributes) }
+
+        let attributed = NSMutableAttributedString(string: detail, attributes: baseAttributes)
+        let mediumFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        let resolvedGreen = NSColor(cgColor: NSColor.systemGreen.cgColor) ?? .systemGreen
+        let resolvedRed = NSColor(cgColor: NSColor.systemRed.cgColor) ?? .systemRed
+        let nsString = detail as NSString
+        var index = detail.startIndex
+        while index < detail.endIndex {
+            let char = detail[index]
+            if char == "+" || char == "-" {
+                let next = detail.index(after: index)
+                var end = next
+                while end < detail.endIndex, detail[end].isASCII && detail[end].isNumber {
+                    end = detail.index(after: end)
+                }
+                let startsAtBoundary = index == detail.startIndex || detail[detail.index(before: index)] == " "
+                let endsAtBoundary = end == detail.endIndex || detail[end] == " " || detail[end] == ","
+                if end > next && startsAtBoundary && endsAtBoundary {
+                    let range = NSRange(index..<end, in: detail)
+                    if range.location + range.length <= nsString.length {
+                        let color = char == "+" ? resolvedGreen : resolvedRed
+                        attributed.addAttributes([.foregroundColor: color, .font: mediumFont], range: range)
+                    }
+                    index = end
+                    continue
+                }
+            }
+            index = detail.index(after: index)
+        }
+        return attributed
+    }
+
+    private func configureElevation(
+        bounds: CGRect, radius: CGFloat, depth: Int, isResource: Bool,
+        selected: Bool, isHovered: Bool, hidden: Bool
+    ) {
+        if hidden {
+            layer.shadowOpacity = 0
+            return
+        }
+        if previousShadowBounds != bounds || previousShadowRadius != radius {
+            layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            previousShadowBounds = bounds
+            previousShadowRadius = radius
+        }
+        let isDark = CanvasStyle.isDarkAppearance
+        if selected {
+            layer.shadowColor = NSColor.controlAccentColor.cgColor
+            layer.shadowOpacity = isDark ? 0.42 : 0.24
+            layer.shadowRadius = isDark ? 7 : 6
+            layer.shadowOffset = .zero
+        } else if isHovered {
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = isDark ? 0.36 : 0.12
+            layer.shadowRadius = 7
+            layer.shadowOffset = CGSize(width: 0, height: -2.5)
+        } else if depth == 0 && !isResource {
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = isDark ? 0.34 : 0.09
+            layer.shadowRadius = 6
+            layer.shadowOffset = CGSize(width: 0, height: -2)
+        } else if depth <= 1 || isResource {
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = isDark ? 0.28 : 0.07
+            layer.shadowRadius = 4
+            layer.shadowOffset = CGSize(width: 0, height: -1.5)
+        } else {
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = isDark ? 0.20 : 0.045
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: -1)
+        }
+    }
+
+    private func configureAgentStatusDot(_ state: AgentRun.State?) {
+        guard let state else {
+            agentStatusDot?.isHidden = true
+            return
+        }
+        let dot = agentStatusDot ?? CALayer()
+        if agentStatusDot == nil {
+            layer.addSublayer(dot)
+            agentStatusDot = dot
+        }
+        let size = CanvasStyle.agentStatusDotSize
+        let color = CanvasStyle.agentStatusColor(for: state)
+        dot.frame = CGRect(
+            x: layer.bounds.width - MapMetrics.horizontalPadding - size,
+            y: MapMetrics.verticalPadding + 5,
+            width: size, height: size)
+        dot.cornerRadius = size / 2
+        dot.backgroundColor = color.cgColor
+        if state.isActive {
+            dot.shadowColor = color.cgColor
+            dot.shadowOpacity = 0.65
+            dot.shadowRadius = 3
+            dot.shadowOffset = .zero
+        } else {
+            dot.shadowOpacity = 0
+        }
+        dot.isHidden = false
     }
 
     private func configureAgentSummary(_ summary: AgentBranchSummary?, hiddenCount: Int, contentsScale: CGFloat) {
@@ -179,29 +346,61 @@ final class TopicLayer {
         if agentSummaryText == nil {
             let badge = CALayer()
             badge.cornerRadius = CanvasStyle.agentSummaryHeight / 2
+            badge.cornerCurve = .continuous
             badge.borderWidth = CanvasStyle.borderWidth
+            let dot = CALayer()
+            dot.cornerRadius = CanvasStyle.agentSummaryDotSize / 2
+            badge.addSublayer(dot)
             badge.addSublayer(text.layer)
             layer.addSublayer(badge)
+            agentSummaryDot = dot
             agentSummaryText = text
         }
         guard let badge = text.layer.superlayer else { return }
         let padding = CanvasStyle.agentSummaryPadding
+        let dotSize = CanvasStyle.agentSummaryDotSize
+        let dotInset = dotSize + CanvasStyle.agentSummaryDotGap
+        let toneColor: NSColor
+        switch summary.tone {
+        case .active: toneColor = .systemGreen
+        case .failed: toneColor = .systemRed
+        case .interrupted: toneColor = .systemOrange
+        }
         badge.isHidden = false
         badge.frame = CanvasStyle.agentSummaryFrame(for: layer.bounds, hiddenCount: hiddenCount, width: summary.width)
-        badge.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        badge.borderColor = NSColor.separatorColor.cgColor
+        badge.backgroundColor =
+            (CanvasStyle.cardBackgroundColor.blended(
+                withFraction: CanvasStyle.isDarkAppearance ? 0.14 : 0.08, of: toneColor)
+            ?? CanvasStyle.cardBackgroundColor).cgColor
+        badge.borderColor = toneColor.withAlphaComponent(CanvasStyle.isDarkAppearance ? 0.45 : 0.35).cgColor
+        agentSummaryDot?.frame = CGRect(
+            x: padding, y: (badge.bounds.height - dotSize) / 2, width: dotSize, height: dotSize)
+        agentSummaryDot?.backgroundColor = toneColor.cgColor
+        let resolvedLabelColor = NSColor(cgColor: NSColor.labelColor.cgColor) ?? .labelColor
         text.configure(
             NSAttributedString(
                 string: summary.label,
-                attributes: [.font: CanvasStyle.agentSummaryFont, .foregroundColor: NSColor.secondaryLabelColor]),
-            size: CGSize(width: badge.bounds.width - padding * 2, height: badge.bounds.height),
-            contentsScale: contentsScale, padding: CGSize(width: padding, height: 0))
+                attributes: [.font: CanvasStyle.agentSummaryFont, .foregroundColor: resolvedLabelColor]),
+            size: CGSize(width: max(1, badge.bounds.width - padding * 2 - dotInset), height: badge.bounds.height),
+            contentsScale: contentsScale, padding: CGSize(width: padding + dotInset, height: 0))
     }
 
     func configureBackground(
-        showsCard: Bool, isActiveAgent: Bool, editDeadline: ContinuousClock.Instant?, now: ContinuousClock.Instant
+        showsCard: Bool, depth: Int, isResource: Bool, isHovered: Bool, isActiveAgent: Bool,
+        editDeadline: ContinuousClock.Instant?, now: ContinuousClock.Instant
     ) {
-        let background = isActiveAgent ? CanvasStyle.activeAgentBackground : .controlBackgroundColor
+        let background: NSColor
+        if isActiveAgent {
+            background = CanvasStyle.activeAgentBackground
+        } else if isHovered {
+            background = CanvasStyle.cardHoverBackgroundColor
+        } else if depth == 0 && !isResource {
+            background = CanvasStyle.rootCardBackgroundColor
+        } else if depth >= 2 && !isResource {
+            background = CanvasStyle.leafCardBackgroundColor
+        } else {
+            background = CanvasStyle.cardBackgroundColor
+        }
         let normalColor = showsCard ? background.cgColor : nil
         if layer.backgroundColor != normalColor { layer.backgroundColor = normalColor }
         guard showsCard, let editDeadline, editDeadline > now else {
@@ -235,21 +434,22 @@ final class TopicLayer {
         layer.add(animation, forKey: Self.agentEditFadeKey)
     }
 
-    private func configureIcon(_ image: CGImage?) {
+    private func configureIcon(_ image: CGImage?, tileColor: CGColor?) {
         guard let image else {
             iconLayer?.isHidden = true
             return
         }
         let icon = iconLayer ?? CALayer()
         if iconLayer == nil {
-            icon.cornerRadius = CanvasStyle.nodeRadius
+            icon.cornerRadius = CanvasStyle.resourceIconRadius
+            icon.cornerCurve = .continuous
             layer.addSublayer(icon)
             iconLayer = icon
         }
         let size = MapMetrics.resourceIconSize
         icon.frame = CGRect(
             x: MapMetrics.horizontalPadding, y: (layer.bounds.height - size) / 2, width: size, height: size)
-        icon.backgroundColor = NSColor.tertiarySystemFill.cgColor
+        icon.backgroundColor = tileColor ?? NSColor.tertiarySystemFill.cgColor
         if icon.contents as AnyObject? !== image { icon.contents = image }
         icon.isHidden = false
     }
@@ -260,31 +460,49 @@ final class MapRenderer {
         let start: CGPoint
         let end: CGPoint
     }
+    private enum EdgeTier: Hashable {
+        case standard
+        case root
+        case highlighted
+    }
     private struct EdgeGroup: Hashable {
         let rootID: UUID
         let dimmed: Bool
+        let tier: EdgeTier
     }
     private struct BatchKey: Hashable {
         let group: EdgeGroup
         let index: Int
     }
+    private struct EdgePair: Hashable {
+        let parent: UUID
+        let child: UUID
+    }
+    private struct IconCacheKey: Hashable {
+        let kind: NodeKind
+        let isActivePane: Bool
+    }
     private final class ConnectorBatch {
         let layer = CAShapeLayer()
         private var geometry: [EdgeGeometry] = []
 
-        func update(_ segments: ArraySlice<EdgeGeometry>, color: CGColor, width: CGFloat) {
+        init() {
             layer.fillColor = nil
+            layer.lineCap = .round
+            layer.lineJoin = .round
+        }
+
+        func update(_ segments: ArraySlice<EdgeGeometry>, color: CGColor, width: CGFloat) {
             layer.strokeColor = color
             layer.lineWidth = width
             guard !segments.elementsEqual(geometry) else { return }
             let path = CGMutablePath()
             for segment in segments {
-                let bend = (segment.end.x - segment.start.x) / 2
+                let dx = segment.end.x - segment.start.x
+                let control1 = CGPoint(x: segment.start.x + dx * 0.48, y: segment.start.y)
+                let control2 = CGPoint(x: segment.end.x - dx * 0.52, y: segment.end.y)
                 path.move(to: segment.start)
-                path.addCurve(
-                    to: segment.end,
-                    control1: CGPoint(x: segment.start.x + bend, y: segment.start.y),
-                    control2: CGPoint(x: segment.end.x - bend, y: segment.end.y))
+                path.addCurve(to: segment.end, control1: control1, control2: control2)
             }
             layer.path = path
             geometry = Array(segments)
@@ -299,9 +517,9 @@ final class MapRenderer {
     private var topics: [UUID: TopicLayer] = [:]
     private var connectorBatches: [BatchKey: ConnectorBatch] = [:]
     private var reusableTopics: [TopicLayer] = []
-    private var resourceIconImages: [String: CGImage] = [:]
+    private var resourceIconImages: [IconCacheKey: CGImage] = [:]
     private var resourceIconScale: CGFloat = 0
-    private var resourceIconColor: CGColor?
+    private var resourceIconAppearanceKey = ""
 
     init(layer: CALayer) {
         world.anchorPoint = .zero
@@ -310,25 +528,39 @@ final class MapRenderer {
             overlay.fillColor = NSColor.controlAccentColor.withAlphaComponent(CanvasStyle.selectionOpacity).cgColor
             overlay.strokeColor = NSColor.controlAccentColor.cgColor
             overlay.lineWidth = CanvasStyle.borderWidth
+            overlay.zPosition = 10
             layer.addSublayer(overlay)
         }
         dropIndicator.lineWidth = CanvasStyle.selectedBorderWidth
         dropIndicator.lineCap = .round
     }
 
-    private func resourceIcons(contentsScale: CGFloat) -> [String: CGImage] {
-        let color = NSColor.labelColor.cgColor
-        if resourceIconScale != contentsScale || resourceIconColor != color {
+    private func resourceIcons(contentsScale: CGFloat) -> [IconCacheKey: CGImage] {
+        let appearance = NSAppearance.currentDrawing().name.rawValue
+        let accentComponents = NSColor.controlAccentColor.usingColorSpace(.sRGB)?.description ?? ""
+        let cacheKey = "\(appearance)|\(accentComponents)"
+        if resourceIconScale != contentsScale || resourceIconAppearanceKey != cacheKey {
             resourceIconScale = contentsScale
-            resourceIconColor = color
+            resourceIconAppearanceKey = cacheKey
             resourceIconImages.removeAll(keepingCapacity: true)
-            let symbols =
-                NodeKind.allCases.filter { $0 != .text }.map(\.symbol)
-                + [CanvasStyle.activeAgentSymbol, CanvasStyle.activeGitChangesSymbol]
-            for symbol in symbols {
-                resourceIconImages[symbol] = CanvasStyle.symbolImage(
-                    named: symbol, color: NSColor(cgColor: color) ?? .labelColor, size: MapMetrics.resourceIconSize,
-                    pointSize: CanvasStyle.resourceIconPointSize, contentsScale: contentsScale)
+            for kind in NodeKind.allCases where kind != .text {
+                for isActivePane in [false, true] {
+                    if isActivePane && kind != .agent && kind != .gitChanges { continue }
+                    let symbol: String
+                    if isActivePane {
+                        symbol =
+                            kind == .gitChanges ? CanvasStyle.activeGitChangesSymbol : CanvasStyle.activeAgentSymbol
+                    } else {
+                        symbol = kind.symbol
+                    }
+                    let palette = CanvasStyle.resourceIconPalette(for: kind, isActivePane: isActivePane)
+                    if let image = CanvasStyle.symbolImage(
+                        named: symbol, color: palette.symbol, size: MapMetrics.resourceIconSize,
+                        pointSize: CanvasStyle.resourceIconPointSize, contentsScale: contentsScale)
+                    {
+                        resourceIconImages[IconCacheKey(kind: kind, isActivePane: isActivePane)] = image
+                    }
+                }
             }
         }
         return resourceIconImages
@@ -343,7 +575,9 @@ final class MapRenderer {
         selection: Set<UUID>, backingScale: CGFloat, drag: MapDragPreview? = nil,
         runtimeDetails: [UUID: String] = [:], editingTitleIDs: Set<UUID> = [], activePaneNodeID: UUID? = nil,
         agentEditedTopics: [UUID: ContinuousClock.Instant] = [:], focusedTopics: Set<UUID>? = nil,
-        agentSummaries: [UUID: AgentBranchSummary] = [:]
+        agentSummaries: [UUID: AgentBranchSummary] = [:],
+        hoveredNodeID: UUID? = nil, hoveredDisclosureID: UUID? = nil,
+        agentRunStates: [UUID: AgentRun.State] = [:]
     ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -391,8 +625,10 @@ final class MapRenderer {
             trees.removeValue(forKey: id)?.removeFromSuperlayer()
         }
         let contentsScale = backingScale * max(1, ceil(camera.scale))
-        var icons: [String: CGImage]?
+        var icons: [IconCacheKey: CGImage]?
         let now = ContinuousClock.now
+        let singleSelectedID = selection.count == 1 ? selection.first : nil
+
         for id in visible {
             guard let placement = layout.nodes[id], let node = board.nodes[id],
                 let tree = trees[placement.rootID], let origin = rootIndex[placement.rootID]
@@ -408,10 +644,17 @@ final class MapRenderer {
                 frame = frame.offsetBy(dx: drag.offset.width, dy: drag.offset.height)
             }
             topic.layer.frame = frame
+            let isSelected = selection.contains(id)
+            let isHovered = hoveredNodeID == id && drag == nil
+            let isDisclosureHovered = hoveredDisclosureID == id && drag == nil
+            let showsExpandedDisclosure =
+                isHovered || isDisclosureHovered || singleSelectedID == id
             if drag?.movedIDs.contains(id) == true {
                 topic.layer.opacity = CanvasStyle.draggedTopicOpacity
+                topic.layer.zPosition = 4
             } else {
                 topic.layer.opacity = focusedTopics?.contains(id) == false ? CanvasStyle.unfocusedBranchOpacity : 1
+                topic.layer.zPosition = isSelected ? 2 : (isHovered ? 1 : 0)
             }
             let kind = node.content.kind
             let isEditingTitle = editingTitleIDs.contains(id)
@@ -419,23 +662,38 @@ final class MapRenderer {
             if kind != .text, camera.scale >= CanvasStyle.textDetailScale, icons == nil {
                 icons = resourceIcons(contentsScale: contentsScale)
             }
-            let iconSymbol: String
-            if isActivePaneNode {
-                iconSymbol = kind == .gitChanges ? CanvasStyle.activeGitChangesSymbol : CanvasStyle.activeAgentSymbol
-            } else {
-                iconSymbol = kind.symbol
-            }
+            let iconKey = IconCacheKey(kind: kind, isActivePane: isActivePaneNode)
+            let tileColor =
+                kind != .text && camera.scale >= CanvasStyle.textDetailScale
+                ? CanvasStyle.resourceIconPalette(for: kind, isActivePane: isActivePaneNode).tile.cgColor : nil
             topic.configure(
-                node: node, descendantCount: placement.descendantCount,
-                isCollapsed: placement.children.isEmpty && !node.children.isEmpty, root: placement.depth == 0,
-                selected: selection.contains(id),
+                node: node, depth: placement.depth, descendantCount: placement.descendantCount,
+                isCollapsed: placement.children.isEmpty && !node.children.isEmpty,
+                selected: isSelected, isHovered: isHovered,
+                showsExpandedDisclosure: showsExpandedDisclosure, isDisclosureHovered: isDisclosureHovered,
                 scale: camera.scale, contentsScale: contentsScale, runtimeDetail: runtimeDetails[id],
-                resourceIcon: icons?[iconSymbol],
-                isEditingTitle: isEditingTitle, agentSummary: agentSummaries[id]
+                resourceIcon: icons?[iconKey], resourceTileColor: tileColor,
+                isEditingTitle: isEditingTitle,
+                agentRunState: kind == .agent ? agentRunStates[id] : nil,
+                agentSummary: agentSummaries[id]
             )
             topic.configureBackground(
-                showsCard: !isEditingTitle || kind != .text, isActiveAgent: isActivePaneNode,
+                showsCard: !isEditingTitle || kind != .text, depth: placement.depth, isResource: kind != .text,
+                isHovered: isHovered, isActiveAgent: isActivePaneNode,
                 editDeadline: agentEditedTopics[id], now: now)
+        }
+
+        // Collect ancestor edges of selected topics so the active lineage highlights cleanly.
+        var highlightedEdges = Set<EdgePair>()
+        if !selection.isEmpty && drag == nil {
+            let parents = board.parents
+            for selectedID in selection {
+                var current = selectedID
+                while let parent = parents[current] {
+                    if !highlightedEdges.insert(EdgePair(parent: parent, child: current)).inserted { break }
+                    current = parent
+                }
+            }
         }
 
         // Query edges separately: a connector can cross the viewport while both endpoints are outside it.
@@ -466,22 +724,49 @@ final class MapRenderer {
                     x: parent.frame.maxX + parentOffset.width, y: parent.frame.midY + parentOffset.height)
                 let end = CGPoint(x: child.frame.minX + childOffset.width, y: child.frame.midY + childOffset.height)
                 let box = CGRect(
-                    x: min(start.x, end.x), y: min(start.y, end.y) - CanvasStyle.edgeWidth,
+                    x: min(start.x, end.x), y: min(start.y, end.y) - CanvasStyle.rootEdgeWidth,
                     width: max(abs(end.x - start.x), 1),
-                    height: max(abs(end.y - start.y), 1) + CanvasStyle.edgeWidth * 2
+                    height: max(abs(end.y - start.y), 1) + CanvasStyle.rootEdgeWidth * 2
                 )
                 guard box.intersects(rootQuery), drag?.topLevelIDs.contains(childID) != true else { continue }
                 let a = CGPoint(x: start.x - rootOrigin.x, y: start.y - rootOrigin.y)
                 let b = CGPoint(x: end.x - rootOrigin.x, y: end.y - rootOrigin.y)
                 let dimmed = focusedTopics.map { !$0.contains(id) || !$0.contains(childID) } ?? false
-                let group = EdgeGroup(rootID: parent.rootID, dimmed: dimmed)
+                let tier: EdgeTier
+                if !dimmed && highlightedEdges.contains(EdgePair(parent: id, child: childID)) {
+                    tier = .highlighted
+                } else if parent.depth == 0 {
+                    tier = .root
+                } else {
+                    tier = .standard
+                }
+                let group = EdgeGroup(rootID: parent.rootID, dimmed: dimmed, tier: tier)
                 edgeGroups[group, default: []].append(EdgeGeometry(start: a, end: b))
             }
         }
         var activeBatches = Set<BatchKey>()
-        let edgeColor = NSColor.separatorColor.cgColor
+        let standardColor = CanvasStyle.edgeColor.cgColor
+        let rootColor = CanvasStyle.rootEdgeColor.cgColor
+        let highlightedColor = CanvasStyle.highlightedEdgeColor.cgColor
         for (group, segments) in edgeGroups {
             guard let tree = trees[group.rootID] else { continue }
+            let color: CGColor
+            let baseWidth: CGFloat
+            let zPosition: CGFloat
+            switch group.tier {
+            case .highlighted:
+                color = highlightedColor
+                baseWidth = CanvasStyle.highlightedEdgeWidth
+                zPosition = -0.5
+            case .root:
+                color = rootColor
+                baseWidth = CanvasStyle.rootEdgeWidth
+                zPosition = -1
+            case .standard:
+                color = standardColor
+                baseWidth = CanvasStyle.edgeWidth
+                zPosition = -1
+            }
             for start in stride(from: 0, to: segments.count, by: edgesPerBatch) {
                 let key = BatchKey(group: group, index: start / edgesPerBatch)
                 activeBatches.insert(key)
@@ -491,9 +776,10 @@ final class MapRenderer {
                     batch.layer.removeFromSuperlayer()
                     tree.insertSublayer(batch.layer, at: 0)
                 }
+                batch.layer.zPosition = zPosition
                 batch.update(
                     segments[start..<min(start + edgesPerBatch, segments.count)],
-                    color: edgeColor, width: CanvasStyle.edgeWidth / camera.scale)
+                    color: color, width: baseWidth / camera.scale)
                 batch.layer.opacity = group.dimmed ? CanvasStyle.unfocusedBranchOpacity : 1
             }
         }

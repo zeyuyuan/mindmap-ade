@@ -5,10 +5,11 @@ This document is the source of truth for app-owned design tokens. The Swift decl
 ## System Appearance
 
 - Use standard macOS window chrome, system typography, controls, materials, and semantic colors.
-- The canvas uses `NSColor.textBackgroundColor`; topic cards use `controlBackgroundColor`, text uses `labelColor` or `secondaryLabelColor`, and connectors use `separatorColor`.
-- Follow the system accent color. Custom colors, themes, and typography are deferred until needed.
+- The canvas uses a clean solid surface (`canvasBackgroundColor`: pure white in light mode, deep slate in dark mode) behind softly elevated topic cards (`cardBackgroundColor`, `rootCardBackgroundColor`, `leafCardBackgroundColor`).
+- Every custom surface, border, and connector color provides four adaptive values: light, dark, high-contrast light, and high-contrast dark.
+- Follow the system accent color.
 - Use native control sizing rather than iOS typography or touch-target dimensions.
-- The title bar holds the board name, system sidebar toggle, and Find Topics. Canvas gestures, inline branch controls, context menus, and standard menu commands own map editing and viewport actions. Show magnification as read-only text in the bottom status bar.
+- The title bar holds the board name, system sidebar toggle, and Find Topics. Floating Liquid Glass pills anchored to the bottom of the canvas hold contextual status/feedback and compact zoom/fit controls (`−`, magnification reset, `+`, Fit Content). Find Topics floats over the top-trailing corner of the canvas as a Liquid Glass popover card without shifting the canvas.
 
 ## Layout Tokens
 
@@ -29,7 +30,8 @@ Defined in `Sources/MindMapCore/Layout.swift`, in `MapMetrics`. Sizes are world-
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `fontSize` | 13 pt | System body text; semibold for roots |
+| `fontSize` | 13 pt | System body text (`medium` at depth 1, `regular` at depth 2+, `semibold` for resource titles) |
+| `rootFontSize` | 14 pt | Semibold root text topic title |
 | `minimumNodeWidth` | 96 pt | Minimum topic width |
 | `maximumTextWidth` | 220 pt | Text wrapping width |
 | `minimumNodeHeight` | 36 pt | Minimum text topic height |
@@ -50,9 +52,11 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `nodeRadius` | 8 pt | Topic and inline-editor corners |
+| `nodeRadius` / `rootNodeRadius` | 10 / 12 pt | Continuous squircle corners for standard/resource topics and root text topics |
+| `resourceIconRadius` | 6 pt | Concentric continuous corners for the leading resource icon tile |
+| `agentStatusDotSize` / `agentStatusDotGap` | 7 / 8 pt | Live status dot on Agent cards and spacing from the title |
 | `borderWidth` / `selectedBorderWidth` | 1 / 2 pt | Normal and selected topic outlines |
-| `edgeWidth` | 1.5 pt | Simple curved connectors and disclosure strokes |
+| `edgeWidth` / `rootEdgeWidth` / `highlightedEdgeWidth` | 1.4 / 2 / 2 pt | Curved connector widths for standard branches, root branches, and the selected ancestor lineage |
 | `viewportOverscan` | 160 pt | Preload margin outside the visible canvas |
 | `fitPadding` / `minimumFitPadding` / `fitPaddingFraction` | 64 pt / 16 pt / 0.10 | Fit and reveal padding uses a tenth of the canvas's shorter side, within these bounds |
 | `dragThreshold` | 4 pt | Pointer travel before starting a drag |
@@ -61,12 +65,13 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 | `draggedTopicOpacity` | 0.72 | Allows prospective drop targets to remain visible under the dragged branch |
 | `unfocusedBranchOpacity` | 0.24 | Cards and connectors outside the focused branch |
 | `dragPanEdge` / `dragPanSpeed` | 36 pt / 680 pt per second | Edge zone and maximum speed for panning during a branch drag |
-| `findBarPadding` / `findRowPadding` | 12 / 8 pt | Find bar and its control spacing |
-| `findResultRowHeight` / `findResultsMaximumHeight` | 40 / 192 pt | Height of results with a title and path, and maximum height of their scroll area |
+| `findBarWidth` / `findBarCornerRadius` / `findBarInset` | 340 / 14 / 12 pt | Floating Liquid Glass find card width, continuous corners, and viewport inset |
+| `findBarPadding` / `findRowPadding` / `findRowCornerRadius` | 12 / 8 / 8 pt | Find bar insets, control spacing, and selected result pill corners |
+| `findResultRowHeight` / `findResultsMaximumHeight` | 40 / 220 pt | Height of results with a title and path, and maximum height of their scroll area |
 | `findSelectionOpacity` | 0.18 | System selection color behind the highlighted search result |
 | `selectionOpacity` | 0.08 | Accent fill for selection and drop overlays |
-| `resourceIconPointSize` | 16 pt | Symbol inside the resource icon tile |
-| `activeAgentTintFraction` | 0.18 | System accent blended into the active Agent or Git Changes card background |
+| `resourceIconPointSize` | 15 pt | Symbol inside the resource icon tile |
+| `activeAgentTintFraction` / `activeAgentDarkTintFraction` | 0.10 / 0.18 | System accent blended into the active Agent or Git Changes card background in light and dark mode |
 | `activeAgentSymbol` / `activeGitChangesSymbol` | `terminal.fill` / `plusminus.circle.fill` | Active-pane SF Symbols for Agent and Git Changes cards |
 | `diffAdditionOpacity` / `diffDeletionOpacity` / `diffHunkOpacity` | 0.14 / 0.14 / 0.08 | Semantic green, red, and accent row fills in the Git Changes diff viewer |
 | `gitChangesListMinimumHeight` / `gitChangesDiffMinimumHeight` / `gitChangesListDefaultShare` | 88 / 120 pt / 0.36 | Vertical split bounds and default list share inside the Git Changes pane |
@@ -80,35 +85,38 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 | `terminalResizeHandleWidth` / `terminalResizeStep` | 8 / 32 pt | Divider drag area and accessibility adjustment step |
 | `editorMinimumHeight` / `editorMaximumHeight` | 36 world pt / 240 view pt | The editor starts at topic height and scrolls at the viewport height limit |
 | `sidebarMinimumWidth` / `sidebarIdealWidth` / `sidebarMaximumWidth` | 180 / 208 / 280 pt | Native board sidebar sizing |
-| `statusHorizontalPadding` / `statusVerticalPadding` | 16 / 8 pt | Bottom status and save feedback |
-| `textDetailScale` / `overviewBranchExtent` | 0.22 / 8 pt | Hide unreadably small text and simplify subtrees whose projected bounds are tiny |
+| `statusHorizontalPadding` / `statusVerticalPadding` | 16 / 8 pt | Pane header and workspace error bar padding |
+| `floatingChromeInset` / `floatingControlSpacing` | 12 / 4 pt | Edge margin and control spacing for floating Liquid Glass canvas pills |
+| `floatingPillHorizontalPadding` / `floatingPillVerticalPadding` | 10 / 6 pt | Internal padding for floating Liquid Glass pills |
+| `textDetailScale` / `overviewBranchExtent` | 0.22 / 8 pt | Hide unreadably small text, shadows, and simplify subtrees whose projected bounds are tiny |
 | `disclosureDiameter` / `disclosureGap` | 16 / 8 pt | External circular branch control on the outgoing connector, measured from the card's right edge |
-| `disclosureHitPadding` / `disclosureGlyphRadius` | 4 / 4 pt | Extra pointer hit area and minus half-stroke length |
-| `disclosureCountFontSize` / `disclosureCountPadding` | 10 / 4 pt | Monospaced medium-weight hidden-topic count and horizontal badge padding |
+| `disclosureHitPadding` / `disclosureGlyphRadius` | 4 / 3.5 pt | Extra pointer hit area and minus half-stroke length |
+| `disclosureCountFontSize` / `disclosureCountPadding` | 10 / 5 pt | Monospaced semibold hidden-topic count and horizontal badge padding |
 | `disclosureMaximumWidth` | 48 pt | Maximum count-badge width, derived from the parent-to-child gap minus the control gap and both hit insets |
 | `agentSummaryGap` / `agentSummaryHeight` / `agentSummaryPadding` | 8 / 20 / 8 pt | Status badge beside the collapse count, with 11 pt monospaced-digit text |
+| `agentSummaryDotSize` / `agentSummaryDotGap` | 6 / 5 pt | Leading semantic status dot inside the collapsed Agent summary pill |
 
 `MapCamera.minimumScale` is 0.000001 and `maximumScale` is 4, allowing Fit Content to include very large maps. Sub-percent magnification displays fractional percentages. Editing below 75% aims for 100%; editing is capped at 150% and reduced as needed to fit the topic's width. Fit Content enlarges no further than 150%. Camera changes preserve their anchor. Native sidebar controls use system sizing.
 
-Selection uses the system accent outline. The Agent or Git Changes node whose right pane is open has a tinted card and its filled symbol (`terminal.fill` or `plusminus.circle.fill`). Its highlight follows the pane independently of canvas selection and process status. Do not add custom glass or shadows to map content. Disable implicit layer animations during pointer manipulation.
+Selection uses the system accent outline with a soft accent focus glow shadow, and highlights the selected topic's ancestor connector lineage in `highlightedEdgeColor`. Unselected cards use subtle depth-tiered ambient shadows (via cached `shadowPath`, disabled below `textDetailScale`) and continuous corner curves rather than custom glass on map content. Hovering a topic or disclosure control elevates its border and surface cleanly. Disable implicit layer animations during pointer manipulation.
 
-During a branch drag, use the system accent to outline a prospective parent or draw a solid insertion line for a sibling. The status bar describes the result of releasing at the current point.
+During a branch drag, use the system accent to outline a prospective parent or draw a solid insertion line for a sibling. The floating status pill describes the result of releasing at the current point.
 
-The board find bar and its result list use the system bar material. A result has its topic title and ancestor path. The canvas selection identifies the current result after jumping. In branch focus, keep the full map in view where space permits and dim unrelated topics and connections. The status bar offers Exit Focus.
+The board find bar floats over the top-trailing corner of the canvas using Liquid Glass. A result has its topic title and ancestor path inside a rounded selection pill. The canvas selection identifies the current result after jumping. In branch focus, keep the full map in view where space permits and dim unrelated topics and connections. The floating status pill offers Exit Focus.
 
-Agent edits tint each directly changed topic for the hold and fade durations. The fade changes only the background color, including with Reduce Motion enabled. VoiceOver exposes the status on the topic. The status bar describes the latest Agent edit, including deletions, and shows the standard Undo shortcut when it would undo that edit.
+Agent edits tint each directly changed topic for the hold and fade durations. The fade changes only the background color, including with Reduce Motion enabled. VoiceOver exposes the status on the topic. The floating status pill describes the latest Agent edit, including deletions, and shows the standard Undo shortcut when it would undo that edit.
 
-The status bar distinguishes loading, saving, saved, failed, and read-only states. Place workspace errors below the split view so they do not cover the canvas status or sidebar controls. Undo a board deletion from the Edit menu. The sidebar’s Recently Deleted section lets people restore an individual board after relaunch.
+The floating status pill distinguishes loading, saving, saved, failed, and read-only states, while collapsing gracefully on narrow canvas widths so floating controls never overlap. Place workspace errors below the split view so they do not cover the canvas chrome or sidebar controls. Undo a board deletion from the Edit menu. The sidebar’s Recently Deleted section lets people restore an individual board after relaunch.
 
-Branch controls sit outside the card: minus collapses, a numeric badge expands. A collapsed branch shows its total descendants, including descendants below other folded nodes, and excludes the topic itself. The badge widens for multiple digits without changing card width. Counts are derived once per layout snapshot and reused during camera movement. Hide controls below `textDetailScale`, matching the text detail level. Use the same geometry for drawing, pointer hit testing, and accessibility frames.
+Branch controls sit outside the card: minus collapses, a numeric badge expands. To reduce visual noise, expanded minus controls appear on pointer hover (bridging the gap between card and control) or single selection, while collapsed descendant-count pills remain visible at all times. A collapsed branch shows its total descendants, including descendants below other folded nodes, and excludes the topic itself. The badge widens for multiple digits without changing card width. Counts are derived once per layout snapshot and reused during camera movement. Hide controls below `textDetailScale`, matching the text detail level. Use the same geometry for drawing, pointer hit testing, and accessibility frames.
 
-Place hidden Agent status beside the outermost collapsed branch that contains each Agent. Show active, failed, and interrupted counts in text. One Agent is a direct jump, and several use a native menu.
+Place hidden Agent status beside the outermost collapsed branch that contains each Agent, styled with a leading semantic status dot and subtle tinted pill border. Show active, failed, and interrupted counts in text. One Agent is a direct jump, and several use a native menu.
 
-Resource cards use a leading SF Symbol on a tertiary system fill. Use the folder, branching arrows, terminal, and plus-minus circle symbols for projects, worktrees, agents, and git changes. A Git Project shows its current branch beneath its name. A bound folder without Git shows its name centered beside the icon. An unbound Project keeps its Draft label. Worktree cards show their branch and directory name. Default Git Changes cards show `Git Changes` with the live working-tree and commit summary beneath; cross-repository or cross-worktree Git Changes cards show the repository folder name as the title and prefix the subtitle with its branch name. The enclosing Project or parent Worktree identifies a new checkout’s source. Hide the symbols with the text at overview zoom. Keep the popover anchored to the node at system control size. Close or Keep Draft keeps a new draft available to complete later. A new Worktree has a focused name field inside its card, with the generated branch name as the placeholder. Tab accepts the name. Return or leaving the field creates the checkout. Keep the terminal at its own text size inside the board window.
+Resource cards use a leading SF Symbol on a concentric (`resourceIconRadius`) soft-tinted semantic tile: blue for Projects, indigo for Worktrees, system accent for Agents, and orange for Git Changes. The Agent or Git Changes node whose right pane is open switches to a deeper accent-tinted tile with an accent-colored filled symbol (`terminal.fill` or `plusminus.circle.fill`) and a softly tinted card surface. Its highlight follows the pane independently of canvas selection and process status. Configured Agent cards display a top-trailing semantic status dot for running (green), failed (red), interrupted (orange), or stopped/exited (muted gray) runs. Git Changes subtitles color `+N` green and `-M` red. A Git Project shows its current branch beneath its name. A bound folder without Git shows its name centered beside the icon. An unbound Project keeps its Draft label. Worktree cards show their branch and directory name. Default Git Changes cards show `Git Changes` with the live working-tree and commit summary beneath; cross-repository or cross-worktree Git Changes cards show the repository folder name as the title and prefix the subtitle with its branch name. The enclosing Project or parent Worktree identifies a new checkout’s source. Hide the symbols and status dots with the text at overview zoom. Keep the popover anchored to the node at system control size. Close or Keep Draft keeps a new draft available to complete later. A new Worktree has a focused name field inside its card, with the generated branch name as the placeholder. Tab accepts the name. Return or leaving the field creates the checkout. Keep the terminal at its own text size inside the board window.
 
-Lay out the native text editor in world coordinates at the canvas font size and scale the editor view with the camera. Use the draft dimensions to lay out the tree, including neighboring topics and connectors, as text changes. Keep the editor clipped to the space the current tree layout has assigned, including while a new layout is pending. Preserve the viewport when committing an inline text edit. Reserve space for empty and trailing lines so the insertion point stays visible. Scroll overflowing text within the topic and reserve the same trailing inset in the editor and preview. Keep native caret, selection, and input-method geometry in the same text-container coordinate system.
+Lay out the native text editor in world coordinates at the topic's depth font size and scale the editor view with the camera. Use the draft dimensions to lay out the tree, including neighboring topics and connectors, as text changes. Keep the editor clipped to the space the current tree layout has assigned, including while a new layout is pending. Preserve the viewport when committing an inline text edit. Reserve space for empty and trailing lines so the insertion point stays visible. Scroll overflowing text within the topic and reserve the same trailing inset in the editor and preview. Keep native caret, selection, and input-method geometry in the same text-container coordinate system.
 
-The right detail pane (Agent terminal or Git Changes) opens to the right of the canvas at half the board width. Keep its controls in the pane header, with icon buttons and help labels so they fit at the minimum window size. The divider adjusts the two pane widths without changing the terminal font size. Inside the Git Changes pane, a horizontal divider separates the changed files or commit list from the monospaced unified diff view.
+The right detail pane (Agent terminal or Git Changes) opens to the right of the canvas at half the board width. Keep its controls in the pane header, with icon buttons and help labels so they fit at the minimum window size. The divider adjusts the two pane widths without changing the terminal font size and displays a subtle accent grab indicator on hover or drag. Inside the Git Changes pane, a horizontal divider separates the changed files or commit list from the monospaced unified diff view.
 
 ## Spacing
 

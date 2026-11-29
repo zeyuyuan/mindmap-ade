@@ -8,14 +8,17 @@ actor TextLayoutService {
     private var measurements = TopicMeasurements()
 
     func layout(
-        board: MindMapBoard, regularFont: String, rootFont: String, expandedAncestors: Set<UUID> = [],
+        board: MindMapBoard, regularFont: String, branchFont: String? = nil, rootFont: String,
+        resourceFont: String? = nil,
+        expandedAncestors: Set<UUID> = [],
         draft: (id: UUID, size: CGSize, baseline: MapLayout?)? = nil
     ) throws -> MapLayout {
         if let draft, let baseline = draft.baseline {
             return try TreeLayout.resizing(draft.id, to: draft.size, in: baseline, parents: board.parents)
         }
         return try measurements.layout(
-            board: board, regularFont: regularFont, rootFont: rootFont,
+            board: board, regularFont: regularFont, branchFont: branchFont, rootFont: rootFont,
+            resourceFont: resourceFont,
             expandedAncestors: expandedAncestors, draftSize: draft.map { ($0.id, $0.size) },
             checkCancellation: { try Task.checkCancellation() })
     }
@@ -60,35 +63,59 @@ nonisolated struct TopicMeasurements {
     private struct Key: Hashable {
         let text: String
         let fontName: String
+        let fontSize: CGFloat
         let resource: Bool
     }
 
     private var sizes: [Key: CGSize] = [:]
 
     mutating func layout(
-        board: MindMapBoard, regularFont: String, rootFont: String, expandedAncestors: Set<UUID> = [],
+        board: MindMapBoard, regularFont: String, branchFont: String? = nil, rootFont: String,
+        resourceFont: String? = nil,
+        expandedAncestors: Set<UUID> = [],
         draftSize: (id: UUID, size: CGSize)? = nil, checkCancellation: () throws -> Void
     ) rethrows -> MapLayout {
-        let roots = Set(board.roots.map(\.id))
+        let effectiveBranchFont = branchFont ?? regularFont
+        let effectiveResourceFont = resourceFont ?? rootFont
         var metrics: [UUID: CGSize] = [:]
-        var pending = board.roots.map(\.id)
-        while let id = pending.popLast() {
+        var pending = board.roots.map { ($0.id, 0) }
+        while let (id, depth) = pending.popLast() {
             try checkCancellation()
             guard let node = board.nodes[id] else { continue }
-            pending.append(contentsOf: node.displayedChildren(expandedAncestors: expandedAncestors))
+            pending.append(
+                contentsOf: node.displayedChildren(expandedAncestors: expandedAncestors).map { ($0, depth + 1) })
             if let draft = draftSize, draft.id == id {
                 metrics[id] = draft.size
                 continue
             }
+            let isResource = node.content.kind != .text
+            let fontName: String
+            let fontSize: CGFloat
+            if isResource {
+                fontName = effectiveResourceFont
+                fontSize = MapMetrics.fontSize
+            } else if depth == 0 {
+                fontName = rootFont
+                fontSize = MapMetrics.rootFontSize
+            } else if depth == 1 {
+                fontName = effectiveBranchFont
+                fontSize = MapMetrics.fontSize
+            } else {
+                fontName = regularFont
+                fontSize = MapMetrics.fontSize
+            }
             let key = Key(
                 text: node.title,
-                fontName: roots.contains(node.id) || node.content.kind != .text ? rootFont : regularFont,
-                resource: node.content.kind != .text
+                fontName: fontName,
+                fontSize: fontSize,
+                resource: isResource
             )
             var size = measure(key)
             if let suggestion = node.worktreeNameSuggestion {
                 size.width = max(
-                    size.width, measure(Key(text: suggestion, fontName: key.fontName, resource: true)).width)
+                    size.width,
+                    measure(Key(text: suggestion, fontName: key.fontName, fontSize: key.fontSize, resource: true)).width
+                )
             }
             metrics[id] = size
         }
@@ -98,7 +125,7 @@ nonisolated struct TopicMeasurements {
 
     private mutating func measure(_ key: Key) -> CGSize {
         if let size = sizes[key] { return size }
-        let font = CTFontCreateWithName(key.fontName as CFString, MapMetrics.fontSize, nil)
+        let font = CTFontCreateWithName(key.fontName as CFString, key.fontSize, nil)
         let string = NSAttributedString(
             string: key.text,
             attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
@@ -117,5 +144,4 @@ nonisolated struct TopicMeasurements {
         sizes[key] = size
         return size
     }
-
 }

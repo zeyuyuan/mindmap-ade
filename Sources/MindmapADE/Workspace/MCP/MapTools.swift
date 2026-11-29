@@ -597,7 +597,9 @@ extension WorkspaceStore {
     private func appendedRootPosition(for movedNodeID: UUID?, in board: MindMapBoard) async throws -> CGPoint {
         let layout = try await TextLayoutService().layout(
             board: board, regularFont: CanvasStyle.font(root: false).fontName,
-            rootFont: CanvasStyle.font(root: true).fontName
+            branchFont: CanvasStyle.font(depth: 1).fontName,
+            rootFont: CanvasStyle.font(root: true).fontName,
+            resourceFont: CanvasStyle.resourceTitleFont.fontName
         )
         if let movedNodeID, board.nodes[movedNodeID]?.children.isEmpty == false {
             // A detached branch can extend above its root. Place it to the right of the existing trees.

@@ -3,6 +3,7 @@ import Foundation
 
 public enum MapMetrics {
     public static let fontSize: CGFloat = 13
+    public static let rootFontSize: CGFloat = 14
     public static let minimumNodeWidth: CGFloat = 96
     public static let maximumTextWidth: CGFloat = 220
     public static let minimumNodeHeight: CGFloat = 36

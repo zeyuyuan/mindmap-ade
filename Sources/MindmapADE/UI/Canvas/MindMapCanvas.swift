@@ -71,6 +71,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     private var camera = MapCamera()
     private var hasCamera = false
     private(set) var selected = Set<UUID>()
+    private var hoveredNodeID: UUID?
+    private var hoveredDisclosureID: UUID?
     private var edit: InlineEdit?
     private var editingID: UUID? { edit?.id }
     private var editor: TopicTextView? { edit?.topic?.view }
@@ -235,7 +237,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         wantsLayer = true
         layer?.masksToBounds = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        layer?.backgroundColor = CanvasStyle.canvasBackgroundColor.cgColor
         renderer = MapRenderer(layer: layer!)
         addSubview(nativeHost)
         if let saved = workspace.cameras[session.id] {
@@ -280,6 +282,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             camera = workspace?.cameras[session.id] ?? MapCamera()
             hasCamera = workspace?.cameras[session.id] != nil
             selected = workspace?.selections[session.id] ?? Set(session.board.roots.prefix(1).map(\.id))
+            hoveredNodeID = nil
+            hoveredDisclosureID = nil
             accessibilityNodes.removeAll()
             accessibilityDisclosures.removeAll()
             accessibilityAgentSummaries.removeAll()
@@ -318,7 +322,9 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let session = self.session
         let board = session.board
         let regular = CanvasStyle.font(root: false).fontName
+        let branch = CanvasStyle.font(depth: 1).fontName
         let root = CanvasStyle.font(root: true).fontName
+        let resource = CanvasStyle.resourceTitleFont.fontName
         let baseline =
             savedLayout?.request.revision == request.revision
                 && savedLayout?.request.expandedAncestors == request.expandedAncestors
@@ -326,7 +332,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         layoutTask = Task { [weak self, layoutService] in
             do {
                 let result = try await layoutService.layout(
-                    board: board, regularFont: regular, rootFont: root, expandedAncestors: request.expandedAncestors,
+                    board: board, regularFont: regular, branchFont: branch, rootFont: root, resourceFont: resource,
+                    expandedAncestors: request.expandedAncestors,
                     draft: request.draft.map { ($0.id, $0.size, baseline) })
                 guard let self, !Task.isCancelled, self.session === session else { return }
                 self.requestedLayout = nil
@@ -408,7 +415,12 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer?.backgroundColor = CanvasStyle.canvasBackgroundColor.cgColor
+            if let topic = edit?.topic {
+                topic.view.backgroundColor = CanvasStyle.cardBackgroundColor
+                topic.backdrop.layer?.backgroundColor = CanvasStyle.cardBackgroundColor.cgColor
+                topic.backdrop.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            }
             render()
         }
     }
@@ -420,7 +432,9 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     override func updateTrackingAreas() {
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(
+            rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self
+        )
         addTrackingArea(area)
         tracking = area
         super.updateTrackingAreas()
@@ -444,13 +458,16 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         var editingTitleIDs = Set(committedEditors.keys)
         if let editingID { editingTitleIDs.insert(editingID) }
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            let backingScale = window?.backingScaleFactor ?? 2
             renderer.render(
                 board: displayedBoard, layout: mapLayout, camera: camera, viewport: bounds,
-                selection: selected, backingScale: window?.backingScaleFactor ?? 2,
+                selection: selected, backingScale: backingScale,
                 drag: pointerGesture?.branch?.preview,
                 runtimeDetails: runtimeDetails, editingTitleIDs: editingTitleIDs,
                 activePaneNodeID: activePaneNodeID, agentEditedTopics: agentEditedTopics,
-                focusedTopics: branchFocus?.topics, agentSummaries: agentSummaries
+                focusedTopics: branchFocus?.topics, agentSummaries: agentSummaries,
+                hoveredNodeID: hoveredNodeID, hoveredDisclosureID: hoveredDisclosureID,
+                agentRunStates: agentRunStates
             )
             renderer.showDropTarget(dropIndicator)
             for (id, preview) in retiringEditors {
@@ -605,7 +622,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         var measurements = TopicMeasurements()
         return measurements.layout(
             board: board, regularFont: CanvasStyle.font(root: false).fontName,
-            rootFont: CanvasStyle.font(root: true).fontName, expandedAncestors: expanded, checkCancellation: {})
+            branchFont: CanvasStyle.font(depth: 1).fontName,
+            rootFont: CanvasStyle.font(root: true).fontName,
+            resourceFont: CanvasStyle.resourceTitleFont.fontName,
+            expandedAncestors: expanded, checkCancellation: {})
     }
 
     private var placementLayout: MapLayout {
@@ -1096,6 +1116,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         selected = [id]
         let hasPlacement = mapLayout.nodes[id] != nil
         if hasPlacement { revealForEditing(frame) }
+        let depth = topicDepth(of: id)
+        let isRoot = depth == 0
         let text = TopicTextView(usingTextLayoutManager: true)
         text.isRichText = false
         text.importsGraphics = false
@@ -1106,10 +1128,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         text.textContainer?.lineFragmentPadding = 0
         text.textContainerInset = NSSize(width: MapMetrics.horizontalPadding, height: MapMetrics.verticalPadding)
         text.drawsBackground = true
-        text.backgroundColor = .controlBackgroundColor
+        text.backgroundColor = CanvasStyle.cardBackgroundColor
         text.textColor = .labelColor
         text.insertionPointColor = .controlAccentColor
-        text.font = CanvasStyle.font(root: session.board.roots.contains(where: { $0.id == id }))
+        text.font = CanvasStyle.font(depth: depth)
         text.string = node.text
         text.delegate = self
         text.setAccessibilityLabel("Topic text")
@@ -1122,11 +1144,15 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let backdrop = TopicEditorBackdrop()
         backdrop.alphaValue = hasPlacement ? 1 : 0
         backdrop.wantsLayer = true
-        backdrop.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        backdrop.layer?.cornerRadius = CanvasStyle.nodeRadius
-        backdrop.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            backdrop.layer?.backgroundColor = CanvasStyle.cardBackgroundColor.cgColor
+            backdrop.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        }
+        backdrop.layer?.cornerRadius = CanvasStyle.nodeCornerRadius(root: isRoot, isResource: false)
+        backdrop.layer?.cornerCurve = .continuous
         backdrop.layer?.masksToBounds = true
         backdrop.addSubview(scroll)
+        clearHover()
         edit = InlineEdit(
             id: id, token: token, originalText: node.text,
             input: .topic(TopicEditor(view: text, scroll: scroll, backdrop: backdrop, frame: frame)))
@@ -1579,6 +1605,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         closeNodeForm()
         actions?.activateTarget()
         finishEditing()
+        clearHover()
         if event.modifierFlags.contains(.command) {
             camera.zoom(to: camera.scale * exp(event.scrollingDeltaY * 0.01), around: localPoint(event))
         } else {
@@ -1594,6 +1621,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         closeNodeForm()
         actions?.activateTarget()
         finishEditing()
+        clearHover()
         camera.zoom(to: camera.scale * (1 + event.magnification), around: localPoint(event))
         hasCamera = true
         cameraChanged()
@@ -1685,6 +1713,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     }
 
     private func beginPointerDrag(from node: UUID?, mode: PointerGesture.Mode) -> PointerGesture.Phase {
+        clearHover()
         switch mode {
         case .pan:
             return .panning
@@ -1770,7 +1799,9 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         switch pointerGesture?.branch?.target {
         case .child(let id):
             return mapLayout.nodes[id].map {
-                .child(viewRect($0.frame), radius: CanvasStyle.nodeRadius * camera.scale)
+                let isResource = session.board.nodes[id]?.content.kind != .text
+                let radius = CanvasStyle.nodeCornerRadius(root: $0.depth == 0, isResource: isResource)
+                return .child(viewRect($0.frame), radius: radius * camera.scale)
             }
         case .sibling(let id, let after):
             guard let frame = mapLayout.nodes[id]?.frame else { return nil }
@@ -1787,6 +1818,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         dragPanTask = nil
         if pointerGesture?.branch?.didPan == true { persistCamera() }
         pointerGesture = nil
+        clearHover()
         actions?.dropHint = nil
         renderer.showMarquee(nil)
         renderer.showDropTarget(nil)
@@ -1851,12 +1883,63 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     override func mouseMoved(with event: NSEvent) {
         let point = camera.worldPoint(localPoint(event))
+        let disclosure = disclosureHitTest(point)
+        let summary = agentSummaryHitTest(point)
+        let hovered = disclosure ?? hoverNodeHitTest(point)
+        if hoveredNodeID != hovered || hoveredDisclosureID != disclosure {
+            hoveredNodeID = hovered
+            hoveredDisclosureID = disclosure
+            render()
+        }
         if isSpaceDown {
             NSCursor.openHand.set()
-        } else if agentSummaryHitTest(point) != nil || disclosureHitTest(point) != nil {
+        } else if summary != nil || disclosure != nil {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        clearHover(rerender: true)
+        super.mouseExited(with: event)
+    }
+
+    private func clearHover(rerender: Bool = false) {
+        guard hoveredNodeID != nil || hoveredDisclosureID != nil else { return }
+        hoveredNodeID = nil
+        hoveredDisclosureID = nil
+        if rerender { render() }
+    }
+
+    private func topicDepth(of id: UUID) -> Int {
+        if let placement = mapLayout.nodes[id] { return placement.depth }
+        var depth = 0
+        var current = session.board.parents[id]
+        while let parent = current {
+            depth += 1
+            current = session.board.parents[parent]
+        }
+        return depth
+    }
+
+    private func hoverNodeHitTest(_ point: CGPoint) -> UUID? {
+        if let direct = mapLayout.hitTest(point) { return direct }
+        guard camera.scale >= CanvasStyle.textDetailScale else { return nil }
+        // Bridge the small gap between an expanded parent card and its external disclosure button so hover stays steady.
+        let reach = CanvasStyle.disclosureGap + CanvasStyle.disclosureDiameter + CanvasStyle.disclosureHitPadding
+        let query = CGRect(x: point.x - reach, y: point.y - 1, width: reach + 1, height: 2)
+        let board = displayedBoard
+        return mapLayout.visibleNodes(in: query).last { id in
+            guard let placement = mapLayout.nodes[id], !placement.children.isEmpty,
+                board.nodes[id]?.children.isEmpty == false
+            else { return false }
+            let bridge = CGRect(
+                x: placement.frame.maxX,
+                y: placement.frame.minY,
+                width: reach,
+                height: placement.frame.height)
+            return bridge.contains(point)
         }
     }
 
@@ -1984,6 +2067,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     override func resignFirstResponder() -> Bool {
         isSpaceDown = false
+        clearHover(rerender: true)
         if pointerGesture?.branch != nil {
             resetPointerGesture()
             render()

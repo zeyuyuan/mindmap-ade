@@ -176,6 +176,11 @@ private struct BoardCanvasContent: View {
     var body: some View {
         GeometryReader { geometry in
             let rightPane = visibleRightPane
+            let available = max(0, geometry.size.width - CanvasStyle.terminalResizeHandleWidth)
+            let rightPaneWidth = rightPane.map { _ in
+                boundedPaneWidth(available * actions.paneWidthShare, available: available)
+            }
+            let canvasWidth = rightPaneWidth.map { max(0, available - $0) } ?? geometry.size.width
             HStack(spacing: 0) {
                 MindMapCanvas(
                     session: session, workspace: workspace, actions: actions, revision: session.revision,
@@ -184,9 +189,17 @@ private struct BoardCanvasContent: View {
                     agentRunStates: workspace.agentRunStates(in: session.id)
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let pane = rightPane {
-                    let available = max(0, geometry.size.width - CanvasStyle.terminalResizeHandleWidth)
-                    let width = boundedPaneWidth(available * actions.paneWidthShare, available: available)
+                .overlay(alignment: .topTrailing) {
+                    if actions.isFinding {
+                        BoardFindBar(session: session, actions: actions)
+                            .id(session.id)
+                            .padding(CanvasStyle.findBarInset)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    floatingCanvasChrome(canvasWidth: canvasWidth)
+                }
+                if let pane = rightPane, let width = rightPaneWidth {
                     TerminalDivider(
                         width: width,
                         label: pane.kind == .gitChanges ? "Git changes width" : "Terminal width"
@@ -235,42 +248,116 @@ private struct BoardCanvasContent: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             activationCount += 1
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if actions.isFinding {
-                BoardFindBar(session: session, actions: actions)
-                    .id(session.id)
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack {
-                if actions.isBranchFocused {
-                    Button("Exit Focus", systemImage: "scope") { actions.toggleBranchFocus() }
-                        .buttonStyle(.borderless)
-                        .help("Exit branch focus (Esc)")
+    }
+
+    @ViewBuilder
+    private func floatingCanvasChrome(canvasWidth: CGFloat) -> some View {
+        let activeMessage = activeCanvasNotice
+        let hasImportantSaveStatus = workspace.isReadOnly || workspace.saveState != .saved
+        let showsStatusPill =
+            actions.isBranchFocused || activeMessage != nil || hasImportantSaveStatus || canvasWidth >= 340
+        let showsFullZoomControls = canvasWidth >= 240
+        GlassEffectContainer(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                if showsStatusPill {
+                    HStack(spacing: 8) {
+                        if actions.isBranchFocused {
+                            Button {
+                                actions.toggleBranchFocus()
+                            } label: {
+                                Label("Exit Focus", systemImage: "scope")
+                                    .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Exit branch focus (Esc)")
+                        }
+                        if let activeMessage {
+                            Text(activeMessage)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .help(activeMessage)
+                            if hasImportantSaveStatus {
+                                Text("·")
+                                    .foregroundStyle(.tertiary)
+                                Text(workspace.saveStatusText)
+                                    .foregroundStyle(
+                                        workspace.saveState == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                                    )
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .help(workspace.saveStatusText)
+                            }
+                        } else if !actions.isBranchFocused || hasImportantSaveStatus || canvasWidth >= 380 {
+                            HStack(spacing: 6) {
+                                if canvasWidth >= 300 || !hasImportantSaveStatus {
+                                    Text("\(session.nodeCount) \(session.nodeCount == 1 ? "topic" : "topics")")
+                                        .monospacedDigit()
+                                    Text("·")
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Text(workspace.saveStatusText)
+                                    .foregroundStyle(
+                                        workspace.saveState == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                                    )
+                                    .lineLimit(1)
+                                    .help(workspace.saveStatusText)
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, CanvasStyle.floatingPillHorizontalPadding)
+                    .padding(.vertical, CanvasStyle.floatingPillVerticalPadding)
+                    .glassEffect(.regular, in: .capsule)
                 }
-                Text(canvasHint).lineLimit(1).help(canvasHint)
-                Spacer(minLength: CanvasStyle.statusHorizontalPadding)
-                Text(actions.zoomLabel)
-                    .monospacedDigit()
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: CanvasStyle.floatingControlSpacing) {
+                    if showsFullZoomControls {
+                        Button("Zoom Out", systemImage: "minus") { actions.zoomOut() }
+                            .labelStyle(.iconOnly)
+                            .help("Zoom Out (⌘−)")
+                    }
+                    Button {
+                        actions.actualSize()
+                    } label: {
+                        Text(actions.zoomLabel)
+                            .monospacedDigit()
+                            .frame(minWidth: 34)
+                    }
                     .accessibilityLabel("Zoom \(actions.zoomLabel)")
-                    .help("Pinch or Command-scroll to zoom")
-                Text("\(session.nodeCount) \(session.nodeCount == 1 ? "topic" : "topics")").monospacedDigit()
-                Text(workspace.saveStatusText)
+                    .help("Actual Size (⌘0)")
+                    if showsFullZoomControls {
+                        Button("Zoom In", systemImage: "plus") { actions.zoomIn() }
+                            .labelStyle(.iconOnly)
+                            .help("Zoom In (⌘+)")
+                    }
+                    Divider()
+                        .frame(height: 11)
+                        .padding(.horizontal, 2)
+                    Button("Fit Content", systemImage: "viewfinder") { actions.fit() }
+                        .labelStyle(.iconOnly)
+                        .help("Fit Content (⇧⌘0)")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .padding(.horizontal, CanvasStyle.floatingPillHorizontalPadding)
+                .padding(.vertical, CanvasStyle.floatingPillVerticalPadding)
+                .glassEffect(.regular, in: .capsule)
+                .layoutPriority(1)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, CanvasStyle.statusHorizontalPadding)
-            .padding(.vertical, CanvasStyle.statusVerticalPadding)
-            .background(.bar)
-            .overlay(alignment: .top) { Divider() }
+            .padding(CanvasStyle.floatingChromeInset)
         }
     }
 
-    private var canvasHint: String {
+    private var activeCanvasNotice: String? {
         if let hint = actions.dropHint { return hint }
-        guard actions.hint == EditorActions.defaultHint, let notice = session.agentEditNotice else {
-            return actions.hint
-        }
+        if actions.hint != EditorActions.defaultHint { return actions.hint }
+        guard let notice = session.agentEditNotice else { return nil }
         let undoTargetsAgentEdit =
             actions.canUndo && !actions.isEditingTopic && !actions.shouldUndoBoardDeletion
             && !workspace.hasUnsavedTopicEdit(in: session.id) && session.lastUndoTime == notice.undoTime

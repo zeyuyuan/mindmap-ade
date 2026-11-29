@@ -484,7 +484,10 @@ struct CanvasRegressionTests {
             }
             return true
         }
-        #expect(lines == ["中英文混排，这段文字需要自动换行。", "The same wrapping should appear ", "after the node is saved."])
+        #expect(
+            lines == [
+                "中英文混排，这段文字需要自动换", "行。The same wrapping should ", "appear after the node is saved.",
+            ])
     }
 
     @Test func clickingAwayKeepsTheEditedTextVisibleUntilItsNewLayoutIsReady() async throws {

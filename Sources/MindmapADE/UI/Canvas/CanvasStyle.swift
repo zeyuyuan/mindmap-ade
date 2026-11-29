@@ -2,10 +2,16 @@ import AppKit
 import MindMapCore
 
 enum CanvasStyle {
-    static let nodeRadius: CGFloat = 8
+    static let nodeRadius: CGFloat = 10
+    static let rootNodeRadius: CGFloat = 12
+    static let resourceIconRadius: CGFloat = 6
+    static let agentStatusDotSize: CGFloat = 7
+    static let agentStatusDotGap: CGFloat = 8
     static let borderWidth: CGFloat = 1
     static let selectedBorderWidth: CGFloat = 2
-    static let edgeWidth: CGFloat = 1.5
+    static let edgeWidth: CGFloat = 1.4
+    static let rootEdgeWidth: CGFloat = 2
+    static let highlightedEdgeWidth: CGFloat = 2
     static let viewportOverscan: CGFloat = 160
     static let fitPadding: CGFloat = 64
     static let minimumFitPadding: CGFloat = 16
@@ -18,14 +24,19 @@ enum CanvasStyle {
     static let unfocusedBranchOpacity: Float = 0.24
     static let dragPanEdge: CGFloat = 36
     static let dragPanSpeed: CGFloat = 680
+    static let findBarWidth: CGFloat = 340
+    static let findBarCornerRadius: CGFloat = 14
+    static let findBarInset: CGFloat = 12
     static let findBarPadding: CGFloat = 12
     static let findRowPadding: CGFloat = 8
+    static let findRowCornerRadius: CGFloat = 8
     static let findResultRowHeight: CGFloat = 40
-    static let findResultsMaximumHeight: CGFloat = 192
+    static let findResultsMaximumHeight: CGFloat = 220
     static let findSelectionOpacity = 0.18
     static let selectionOpacity: CGFloat = 0.08
-    static let resourceIconPointSize: CGFloat = 16
-    static let activeAgentTintFraction: CGFloat = 0.18
+    static let resourceIconPointSize: CGFloat = 15
+    static let activeAgentTintFraction: CGFloat = 0.10
+    static let activeAgentDarkTintFraction: CGFloat = 0.18
     static let activeAgentSymbol = "terminal.fill"
     static let activeGitChangesSymbol = "plusminus.circle.fill"
     static let diffAdditionOpacity: Double = 0.14
@@ -56,21 +67,156 @@ enum CanvasStyle {
     static let sidebarMaximumWidth: CGFloat = 280
     static let statusHorizontalPadding: CGFloat = 16
     static let statusVerticalPadding: CGFloat = 8
+    static let floatingChromeInset: CGFloat = 12
+    static let floatingControlSpacing: CGFloat = 4
+    static let floatingPillHorizontalPadding: CGFloat = 10
+    static let floatingPillVerticalPadding: CGFloat = 6
     static let textDetailScale: CGFloat = 0.22
     static let overviewBranchExtent: CGFloat = 8
     static let disclosureDiameter: CGFloat = 16
     static let disclosureGap: CGFloat = 8
     static let disclosureHitPadding: CGFloat = 4
-    static let disclosureGlyphRadius: CGFloat = 4
+    static let disclosureGlyphRadius: CGFloat = 3.5
     static let disclosureCountFontSize: CGFloat = 10
-    static let disclosureCountPadding: CGFloat = 4
+    static let disclosureCountPadding: CGFloat = 5
     static let disclosureMaximumWidth = MapMetrics.horizontalGap - disclosureGap - disclosureHitPadding * 2
-    static let disclosureCountFont = NSFont.monospacedDigitSystemFont(ofSize: disclosureCountFontSize, weight: .medium)
+    static let disclosureCountFont = NSFont.monospacedDigitSystemFont(
+        ofSize: disclosureCountFontSize, weight: .semibold)
     static let agentSummaryGap: CGFloat = 8
     static let agentSummaryHeight: CGFloat = 20
     static let agentSummaryPadding: CGFloat = 8
+    static let agentSummaryDotSize: CGFloat = 6
+    static let agentSummaryDotGap: CGFloat = 5
     static let agentSummaryFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
     private static let disclosureDigitWidth = ("0" as NSString).size(withAttributes: [.font: disclosureCountFont]).width
+
+    private static func dynamicColor(
+        light: NSColor, dark: NSColor,
+        highContrastLight: NSColor? = nil, highContrastDark: NSColor? = nil
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua,
+                .darkAqua, .aqua,
+            ])
+            switch match {
+            case .accessibilityHighContrastDarkAqua: return highContrastDark ?? dark
+            case .accessibilityHighContrastAqua: return highContrastLight ?? light
+            case .darkAqua: return dark
+            default: return light
+            }
+        }
+    }
+
+    static var isDarkAppearance: Bool {
+        NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    static let canvasBackgroundColor = dynamicColor(
+        light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+        dark: NSColor(srgbRed: 0.105, green: 0.110, blue: 0.122, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.075, green: 0.078, blue: 0.086, alpha: 1)
+    )
+
+    static let cardBackgroundColor = dynamicColor(
+        light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+        dark: NSColor(srgbRed: 0.155, green: 0.163, blue: 0.182, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.175, green: 0.183, blue: 0.205, alpha: 1)
+    )
+
+    static let cardHoverBackgroundColor = dynamicColor(
+        light: NSColor(srgbRed: 0.992, green: 0.994, blue: 0.998, alpha: 1),
+        dark: NSColor(srgbRed: 0.184, green: 0.193, blue: 0.216, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 0.98, green: 0.984, blue: 0.992, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.208, green: 0.218, blue: 0.242, alpha: 1)
+    )
+
+    static let leafCardBackgroundColor = dynamicColor(
+        light: NSColor(srgbRed: 0.986, green: 0.988, blue: 0.993, alpha: 1),
+        dark: NSColor(srgbRed: 0.138, green: 0.145, blue: 0.162, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 0.98, green: 0.982, blue: 0.988, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.158, green: 0.166, blue: 0.186, alpha: 1)
+    )
+
+    static var rootCardBackgroundColor: NSColor {
+        let base = cardBackgroundColor
+        let fraction: CGFloat = isDarkAppearance ? 0.09 : 0.04
+        return base.blended(withFraction: fraction, of: .controlAccentColor) ?? base
+    }
+
+    static let cardBorderColor = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.10),
+        dark: NSColor.white.withAlphaComponent(0.11),
+        highContrastLight: NSColor.black.withAlphaComponent(0.28),
+        highContrastDark: NSColor.white.withAlphaComponent(0.28)
+    )
+
+    static let leafCardBorderColor = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.085),
+        dark: NSColor.white.withAlphaComponent(0.085),
+        highContrastLight: NSColor.black.withAlphaComponent(0.24),
+        highContrastDark: NSColor.white.withAlphaComponent(0.24)
+    )
+
+    static let cardHoverBorderColor = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.20),
+        dark: NSColor.white.withAlphaComponent(0.24),
+        highContrastLight: NSColor.black.withAlphaComponent(0.42),
+        highContrastDark: NSColor.white.withAlphaComponent(0.45)
+    )
+
+    static var rootCardBorderColor: NSColor {
+        NSColor.controlAccentColor.withAlphaComponent(isDarkAppearance ? 0.42 : 0.30)
+    }
+
+    static let edgeColor = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.16),
+        dark: NSColor.white.withAlphaComponent(0.18),
+        highContrastLight: NSColor.black.withAlphaComponent(0.32),
+        highContrastDark: NSColor.white.withAlphaComponent(0.34)
+    )
+
+    static let rootEdgeColor = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.24),
+        dark: NSColor.white.withAlphaComponent(0.27),
+        highContrastLight: NSColor.black.withAlphaComponent(0.42),
+        highContrastDark: NSColor.white.withAlphaComponent(0.44)
+    )
+
+    static var highlightedEdgeColor: NSColor {
+        NSColor.controlAccentColor.withAlphaComponent(isDarkAppearance ? 0.85 : 0.75)
+    }
+
+    static func resourceIconPalette(for kind: NodeKind, isActivePane: Bool) -> (symbol: NSColor, tile: NSColor) {
+        if isActivePane {
+            let activeTileAlpha: CGFloat = isDarkAppearance ? 0.28 : 0.16
+            return (.controlAccentColor, NSColor.controlAccentColor.withAlphaComponent(activeTileAlpha))
+        }
+        let tileAlpha: CGFloat = isDarkAppearance ? 0.22 : 0.12
+        switch kind {
+        case .project:
+            return (.systemBlue, NSColor.systemBlue.withAlphaComponent(tileAlpha))
+        case .worktree:
+            return (.systemIndigo, NSColor.systemIndigo.withAlphaComponent(tileAlpha))
+        case .agent:
+            return (.controlAccentColor, NSColor.controlAccentColor.withAlphaComponent(tileAlpha))
+        case .gitChanges:
+            return (.systemOrange, NSColor.systemOrange.withAlphaComponent(tileAlpha))
+        case .text:
+            return (.labelColor, .tertiarySystemFill)
+        }
+    }
+
+    static func agentStatusColor(for state: AgentRun.State) -> NSColor {
+        switch state {
+        case .starting, .running: .systemGreen
+        case .failed: .systemRed
+        case .interrupted, .stopping, .interrupting: .systemOrange
+        case .stopped, .exited: .tertiaryLabelColor
+        }
+    }
 
     static func disclosureFrame(for topic: CGRect, hiddenCount: Int = 0) -> CGRect {
         let width =
@@ -113,12 +259,32 @@ enum CanvasStyle {
     }
 
     static func font(root: Bool) -> NSFont {
-        .systemFont(ofSize: MapMetrics.fontSize, weight: root ? .semibold : .regular)
+        .systemFont(
+            ofSize: root ? MapMetrics.rootFontSize : MapMetrics.fontSize,
+            weight: root ? .semibold : .regular)
+    }
+
+    static func font(depth: Int, isResource: Bool = false) -> NSFont {
+        if isResource { return resourceTitleFont }
+        switch depth {
+        case 0: return font(root: true)
+        case 1: return .systemFont(ofSize: MapMetrics.fontSize, weight: .medium)
+        default: return font(root: false)
+        }
+    }
+
+    static var resourceTitleFont: NSFont {
+        .systemFont(ofSize: MapMetrics.fontSize, weight: .semibold)
+    }
+
+    static func nodeCornerRadius(root: Bool, isResource: Bool) -> CGFloat {
+        root && !isResource ? rootNodeRadius : nodeRadius
     }
 
     static var activeAgentBackground: NSColor {
-        let background = NSColor.controlBackgroundColor
-        return background.blended(withFraction: activeAgentTintFraction, of: .controlAccentColor) ?? background
+        let background = cardBackgroundColor
+        let fraction = isDarkAppearance ? activeAgentDarkTintFraction : activeAgentTintFraction
+        return background.blended(withFraction: fraction, of: .controlAccentColor) ?? background
     }
 
     static func symbolImage(

@@ -233,4 +233,116 @@ struct RendererRegressionTests {
         #expect(changesCard.backgroundColor == idleBackground)
         #expect(changesIcon.contents as AnyObject? === idleIcon)
     }
+
+    @Test func progressiveDisclosureShowsExpandedMinusOnlyOnHoverOrSelectionAndHighlightsAncestorPath() throws {
+        _ = NSApplication.shared
+        let root = MapNode(text: "Mindmap ADE Visual Upgrade")
+        var board = MindMapBoard(root: root)
+        let design = try #require(board.inserting(text: "Canvas & Surfaces", parent: root.id))
+        board.apply(design.edit)
+        let leafA = try #require(board.inserting(text: "Soft card elevation & hierarchy", parent: design.id))
+        board.apply(leafA.edit)
+        let leafB = try #require(board.inserting(text: "Continuous squircle corners", parent: design.id))
+        board.apply(leafB.edit)
+
+        var projectTopic = ProjectTopic()
+        projectTopic.name = "mindmap-ade"
+        projectTopic.directory = "/Users/dev/mindmap-ade"
+        projectTopic.location = ProjectLocation(
+            directory: "/Users/dev/mindmap-ade", gitCommonDirectory: "/Users/dev/mindmap-ade/.git")
+        let project = try #require(board.inserting(MapNode(content: .project(projectTopic)), parent: root.id))
+        board.apply(project.edit)
+
+        let wtLocation = WorktreeLocation(
+            directory: "/Users/dev/worktrees/ui-improve", gitCommonDirectory: "/Users/dev/mindmap-ade/.git",
+            branch: "feat/ui-polish", commit: "abc1234", isPrimary: false)
+        let worktree = try #require(
+            board.inserting(MapNode(content: .worktree(WorktreeTopic(location: wtLocation))), parent: project.id))
+        board.apply(worktree.edit)
+
+        let changes = try #require(
+            board.inserting(MapNode(content: .gitChanges(GitChangesTopic())), parent: worktree.id))
+        board.apply(changes.edit)
+
+        var activeAgentTopic = AgentTopic(task: "Refine canvas cards & floating glass chrome", cli: .codex)
+        activeAgentTopic.name = "UI Polish Agent"
+        activeAgentTopic.isConfigured = true
+        let activeAgent = try #require(
+            board.inserting(MapNode(content: .agent(activeAgentTopic)), parent: worktree.id))
+        board.apply(activeAgent.edit)
+
+        let foldedBranch = try #require(board.inserting(text: "Backlog & Experiments", parent: root.id))
+        board.apply(foldedBranch.edit)
+        var hiddenAgentTopic = AgentTopic(task: "Explore themes")
+        hiddenAgentTopic.name = "Theme Explorer"
+        hiddenAgentTopic.isConfigured = true
+        let hiddenAgent = try #require(
+            board.inserting(MapNode(content: .agent(hiddenAgentTopic)), parent: foldedBranch.id))
+        board.apply(hiddenAgent.edit)
+        let hiddenNote = try #require(board.inserting(text: "Typography notes", parent: foldedBranch.id))
+        board.apply(hiddenNote.edit)
+        board.apply(try #require(board.togglingCollapse(foldedBranch.id)))
+
+        var measurements = TopicMeasurements()
+        let layout = measurements.layout(
+            board: board, regularFont: CanvasStyle.font(root: false).fontName,
+            branchFont: CanvasStyle.font(depth: 1).fontName,
+            rootFont: CanvasStyle.font(root: true).fontName,
+            resourceFont: CanvasStyle.resourceTitleFont.fontName,
+            checkCancellation: {})
+
+        let host = CALayer()
+        let viewport = CGRect(x: 0, y: 0, width: 1120, height: 640)
+        host.frame = viewport
+        host.isGeometryFlipped = true
+        let renderer = MapRenderer(layer: host)
+        var camera = MapCamera()
+        camera.fit(layout.bounds, in: viewport, padding: 56, maximumZoom: 1)
+
+        let runStates: [UUID: AgentRun.State] = [
+            activeAgent.id: .running,
+            hiddenAgent.id: .running,
+        ]
+        let runtimeDetails: [UUID: String] = [
+            project.id: "main",
+            changes.id: "4 files · +186 -42",
+            activeAgent.id: "Running · Codex",
+        ]
+        let summaries = AgentBranchSummary.make(states: runStates, in: board, expandedAncestors: [])
+
+        // Unselected & unhovered expanded node hides its disclosure control; collapsed node keeps its badge visible.
+        renderer.render(
+            board: board, layout: layout, camera: camera, viewport: viewport,
+            selection: [], backingScale: 2, runtimeDetails: runtimeDetails,
+            agentSummaries: summaries, hoveredNodeID: nil, agentRunStates: runStates)
+        let tree = try #require(host.sublayers?.first?.sublayers?.first)
+        let rootOrigin = try #require(layout.roots.first?.position)
+        func cardLayer(for id: UUID) throws -> CALayer {
+            let expected = try #require(layout.nodes[id]?.frame).offsetBy(dx: -rootOrigin.x, dy: -rootOrigin.y)
+            return try #require(tree.sublayers?.first { !($0 is CAShapeLayer) && $0.frame == expected })
+        }
+        let designCard = try cardLayer(for: design.id)
+        let foldedCard = try cardLayer(for: foldedBranch.id)
+        let designDisclosure = try #require(designCard.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        let foldedDisclosure = try #require(foldedCard.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        #expect(designDisclosure.isHidden)
+        #expect(!foldedDisclosure.isHidden)
+
+        // Hovering an expanded node reveals its collapse minus control.
+        renderer.render(
+            board: board, layout: layout, camera: camera, viewport: viewport,
+            selection: [], backingScale: 2, runtimeDetails: runtimeDetails,
+            agentSummaries: summaries, hoveredNodeID: design.id, agentRunStates: runStates)
+        #expect(!designDisclosure.isHidden)
+
+        // Selecting a deep node highlights its ancestor lineage edges.
+        renderer.render(
+            board: board, layout: layout, camera: camera, viewport: viewport,
+            selection: [activeAgent.id], backingScale: 2, runtimeDetails: runtimeDetails,
+            activePaneNodeID: activeAgent.id, agentSummaries: summaries,
+            hoveredNodeID: design.id, agentRunStates: runStates)
+        let highlightedColor = CanvasStyle.highlightedEdgeColor.cgColor
+        let highlightedBatches = connectors(in: host).filter { $0.strokeColor == highlightedColor }
+        #expect(segmentCount(in: highlightedBatches) == 3)
+    }
 }

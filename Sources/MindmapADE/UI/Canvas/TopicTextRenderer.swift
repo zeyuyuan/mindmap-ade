@@ -5,10 +5,12 @@ import QuartzCore
 
 /// Core Animation retains the rasterized text; camera movement does not retypeset it.
 final class TopicTextRenderer: NSObject, @MainActor CALayerDelegate {
+    enum VerticalAlignment { case centered, topic, top }
     let layer = CALayer()
     private var previousString: NSAttributedString?
     private var previousSize = CGSize.zero
     private var previousPadding = CGSize.zero
+    private var previousAlignment: VerticalAlignment?
     private var editorTextOriginY: CGFloat?
     private var lines: [CTLine] = []
     private var origins: [CGPoint] = []
@@ -22,11 +24,11 @@ final class TopicTextRenderer: NSObject, @MainActor CALayerDelegate {
     func configure(
         _ string: NSAttributedString, size: CGSize, contentsScale: CGFloat,
         padding: CGSize = CGSize(width: MapMetrics.horizontalPadding, height: MapMetrics.verticalPadding),
-        followsEditorLayout: Bool = false
+        alignment: VerticalAlignment = .centered
     ) {
         let changed =
             previousString != string || previousSize != size || previousPadding != padding
-            || (editorTextOriginY != nil) != followsEditorLayout
+            || previousAlignment != alignment
         let resolutionChanged = layer.contentsScale != contentsScale
         layer.frame = CGRect(x: padding.width, y: 0, width: size.width, height: size.height)
         layer.contentsScale = contentsScale
@@ -34,6 +36,8 @@ final class TopicTextRenderer: NSObject, @MainActor CALayerDelegate {
             previousString = string
             previousSize = size
             previousPadding = padding
+            previousAlignment = alignment
+            let followsEditorLayout = alignment != .centered
             let text = followsEditorLayout ? TextLayoutService.includingFinalEmptyLine(in: string) : string
             let framesetter = CTFramesetterCreateWithAttributedString(text)
             let textHeight = max(1, size.height - padding.height * 2)
@@ -43,7 +47,7 @@ final class TopicTextRenderer: NSObject, @MainActor CALayerDelegate {
             origins = Array(repeating: .zero, count: lines.count)
             if !lines.isEmpty { CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins) }
             var verticalInset = padding.height
-            if followsEditorLayout, lines.count == 1, let line = lines.first {
+            if alignment == .topic, lines.count == 1, let line = lines.first {
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0

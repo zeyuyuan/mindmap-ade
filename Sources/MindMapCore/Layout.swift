@@ -7,6 +7,7 @@ public enum MapMetrics {
     public static let minimumNodeWidth: CGFloat = 96
     public static let maximumTextWidth: CGFloat = 220
     public static let minimumNodeHeight: CGFloat = 36
+    public static let noteSize = CGSize(width: 192, height: 160)
     public static let resourceMinimumWidth: CGFloat = 204
     public static let resourceHeight: CGFloat = 52
     public static let resourceDetailHeight: CGFloat = 16
@@ -109,8 +110,17 @@ public enum TreeLayout {
         }
 
         var frames: [UUID: CGRect] = [:]
+        var treeRoots: [RootPlacement] = []
+        var noteRoots: [RootPlacement] = []
         for root in board.roots {
-            let size = sizes[root.id] ?? fallback
+            let size: CGSize
+            if board.nodes[root.id]?.content.kind == .note {
+                noteRoots.append(root)
+                size = sizes[root.id] ?? MapMetrics.noteSize
+            } else {
+                treeRoots.append(root)
+                size = sizes[root.id] ?? fallback
+            }
             frames[root.id] = CGRect(origin: root.position, size: size)
         }
         for (id, _, _) in traversal {
@@ -140,7 +150,7 @@ public enum TreeLayout {
         }
         let bounds = board.roots.compactMap { placed[$0.id]?.subtreeBounds }.reduce(CGRect.null) { $0.union($1) }
         return MapLayout(
-            nodes: placed, orderedIDs: traversal.map { $0.0 }, roots: board.roots,
+            nodes: placed, orderedIDs: traversal.map { $0.0 }, roots: treeRoots + noteRoots,
             bounds: bounds.isNull ? .zero : bounds
         )
     }

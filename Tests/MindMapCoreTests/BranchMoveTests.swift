@@ -4,6 +4,45 @@ import Testing
 
 @testable import MindMapCore
 
+@Test func stickyNotesStayOnTheCanvasThroughLayoutPasteAndArchiveRecovery() throws {
+    let note = MapNode(text: "Check Friday\n周五复查", content: .note)
+    var board = MindMapBoard(root: note)
+    let topic = try #require(board.inserting(text: "Release", parent: nil))
+    board.apply(topic.edit)
+    let child = try #require(board.inserting(text: "Verify", parent: topic.id))
+    board.apply(child.edit)
+    #expect(board.inserting(MapNode(content: .note), parent: topic.id) == nil)
+    #expect(board.inserting(text: "Child", parent: note.id) == nil)
+    #expect(board.moving(note.id, to: topic.id) == nil)
+    #expect(board.moving(child.id, to: note.id) == nil)
+    #expect(board.insertingParent(MapNode(), above: note.id) == nil)
+    #expect(board.groupingBranches([note.id, child.id]) == nil)
+
+    let layout = TreeLayout.make(board: board, sizes: [:])
+    #expect(layout.nodes[note.id]?.frame.size == MapMetrics.noteSize)
+    #expect(layout.hitTest(CGPoint(x: 20, y: 12)) == note.id)
+    let forest = try #require(board.copiedBranches([note.id, child.id]))
+    let position = CGPoint(x: -320, y: 72)
+    let paste = try board.pastingBranches(forest, under: topic.id, rootPositions: [note.id: position])
+    let original = board
+    let inverse = board.apply(paste.edit)
+    let newNote = try #require(paste.ids.first { board.nodes[$0]?.content.kind == .note })
+    let newChild = try #require(paste.ids.first { board.nodes[$0]?.content.kind == .text })
+    #expect(board.roots.last == RootPlacement(id: newNote, position: position))
+    #expect(board.parents[newChild] == topic.id)
+    #expect(board.nodes[newNote]?.text == note.text)
+    board.apply(inverse)
+    #expect(board == original)
+
+    board.apply(try #require(board.movingRoot(note.id, to: position)))
+    board.apply(try #require(board.togglingCollapse(topic.id)))
+    #expect(TreeLayout.make(board: board, sizes: [:]).nodes[note.id]?.frame.origin == position)
+    let archive = WorkspaceArchive(boards: [], deletedBoards: [DeletedBoardRecord(board: board, index: 0)])
+    let restored = try JSONDecoder().decode(WorkspaceArchive.self, from: JSONEncoder().encode(archive)).validated()
+    #expect(restored.schemaVersion == 11)
+    #expect(restored.deletedBoards?.first?.board == board)
+}
+
 @Test func movingOneBranchAndMovingASelectionClearAnEmptyParentsFold() throws {
     var board = MindMapBoard()
     let root = board.roots[0].id

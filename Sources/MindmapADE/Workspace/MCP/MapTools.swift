@@ -1,3 +1,4 @@
+import BlockDocuments
 import CoreFoundation
 import CryptoKit
 import Foundation
@@ -84,7 +85,7 @@ private enum MapTool: String, CaseIterable {
             description = "Read this conversation's board, Agent ID, ancestors, working directory, and map revision."
         case .search:
             description =
-                "Find topics by title or text on this board. Returns up to 8 matches with IDs, paths and excerpts. "
+                "Find topics by title, text, or marker on this board. Use tag:bug, priority:P1, or icon:star for an exact marker. Returns up to 8 matches with IDs, paths and excerpts. "
                 + "Provide query and optionally rootId to start at that topic and search its descendants."
             fields = ["query": ["type": "string"], "rootId": ["type": "string"]]
         case .node:
@@ -108,8 +109,8 @@ private enum MapTool: String, CaseIterable {
             fields = ["nodeId": ["type": "string"]]
         case .create:
             description =
-                "Add a text topic or a Project, Worktree or Agent draft on this board. "
-                + "Omit parentId to add below this Agent. Pass null to add a root. "
+                "Add a text topic, sticky note, or Project, Worktree or Agent draft on this board. "
+                + "Sticky notes are standalone roots and their text accepts Markdown. For other kinds, omit parentId to add below this Agent or pass null to add a root. "
                 + "Drafts use text as the Project name, proposed Worktree branch, or Agent task."
             fields = [
                 "parentId": ["type": ["string", "null"]],
@@ -122,12 +123,12 @@ private enum MapTool: String, CaseIterable {
             description =
                 "Edit a topic on this board. Use editableFields from get_node to choose a field. "
                 + "Omit field to edit the first listed field, which is progress for this Agent. "
-                + "An existing conversation's initial task is read-only."
+                + "Sticky note text accepts Markdown. An existing conversation's initial task is read-only."
             fields = [
                 "nodeId": ["type": "string"], "text": ["type": "string"], "field": ["type": "string"],
                 "expectedRevision": ["type": "integer"],
             ]
-            required = ["nodeId", "text", "expectedRevision"]
+            required = ["nodeId", "expectedRevision"]
         case .move:
             description =
                 "Move a topic and its descendants on this board. Pass null as parentId to move to the roots. "
@@ -152,6 +153,22 @@ private enum MapTool: String, CaseIterable {
                 "Attach a Git Changes card under this Agent's worktree for another Git repository or worktree modified during this conversation. Pass the full path to the repository, worktree, or any folder inside it."
             fields = ["directory": ["type": "string"]]
             required = ["directory"]
+        }
+        if self == .update || self == .create {
+            fields["markers"] = [
+                "type": "object",
+                "description":
+                    "Map topics support tags and priority. Text topics also support decorative icons. Omit markers for sticky notes. Patch only the supplied fields. Tags and icons replace their ordered lists. Use [] to clear a list or null to clear priority. The legacy icon field replaces the list with one icon or clears it with null.",
+                "additionalProperties": false,
+                "properties": [
+                    "priority": ["enum": NodePriority.allCases.map { $0.rawValue as Any } + [NSNull()]],
+                    "icon": ["enum": MarkerIcon.allCases.map { $0.rawValue as Any } + [NSNull()]],
+                    "icons": [
+                        "type": "array", "items": ["type": "string", "enum": MarkerIcon.allCases.map(\.rawValue)],
+                    ],
+                    "tags": ["type": "array", "maxItems": 128, "items": ["type": "string"]],
+                ],
+            ]
         }
         if changesMap {
             fields["operationId"] = ["type": "string"]
@@ -314,7 +331,7 @@ extension WorkspaceStore {
             }
             page = try firstPage(tool, arguments: arguments, origin: origin, board: board)
         }
-        let result: [String: Any]
+        var result: [String: Any]
         let next: MapReadPage?
         switch page {
         case .search(let query, let traversal):
@@ -348,6 +365,7 @@ extension WorkspaceStore {
             summary["parentId"] = nullableID(board.parents[id])
             summary["ancestors"] = ancestors(of: id, in: board, limit: 8)
             summary["childCount"] = node.children.count
+            summary["markers"] = node.mapMarkers
             summary["readableFields"] = fields.map(\.name.rawValue)
             summary["editableFields"] = fields.filter(\.isEditable).map(\.name.rawValue)
             result = summary
@@ -376,15 +394,15 @@ extension WorkspaceStore {
                 "boardId": board.id.uuidString, "board": board.name,
                 "id": id.uuidString, "kind": node.content.kind.rawValue, "text": part.text,
             ]
+            result["markers"] = node.mapMarkers
             next = part.next.map { .selectedNode(id: id, offset: $0) }
         }
-        var output = result
-        output["revision"] = revision
-        output["hasMore"] = next != nil
+        result["revision"] = revision
+        result["hasMore"] = next != nil
         if let next {
-            output["nextCursor"] = grant.continuation(for: next, revision: revision)
+            result["nextCursor"] = grant.continuation(for: next, revision: revision)
         }
-        return output
+        return result
     }
 
     private func firstPage(
@@ -465,6 +483,7 @@ extension WorkspaceStore {
             let preview = content.prefix(200)
             var summary: [String: Any] = nodeSummary(node)
             summary["text"] = String(preview)
+            summary["markers"] = node.mapMarkers
             summary["hasMoreText"] = preview.endIndex != content.endIndex
             return summary
         }
@@ -484,20 +503,25 @@ extension WorkspaceStore {
         switch tool {
         case .create:
             if arguments["expectedRevision"] != nil { try checkMapRevision(arguments, in: session) }
-            let parent = try mapParent(arguments["parentId"] ?? origin.uuidString, in: board)?.id
             let text = try boundedText(arguments["text"], limit: 24_000)
             let kind: NodeKind
             if let value = arguments["kind"] {
                 guard let raw = value as? String, let requested = NodeKind(rawValue: raw), requested != .gitChanges
                 else {
-                    throw WorkspaceIssue("Choose a topic kind from text, project, worktree, or agent.")
+                    throw WorkspaceIssue("Choose a topic kind from text, note, project, worktree, or agent.")
                 }
                 kind = requested
             } else {
                 kind = .text
             }
+            let defaultParent = nullableID(kind == .note ? nil : origin)
+            let parent = try mapParent(arguments["parentId"] ?? defaultParent, in: board)?.id
+            if let parent, kind == .note || board.nodes[parent]?.content.kind == .note {
+                throw WorkspaceIssue("Sticky notes are standalone and have no children.")
+            }
             let draftText = kind == .worktree ? try await mapBranchName(text) : text
-            let node = mapDraft(kind, text: draftText, cli: grant.run.cli)
+            var node = mapDraft(kind, text: draftText, cli: grant.run.cli)
+            if let patch = arguments["markers"] { try node.patchMapMarkers(patch, in: board) }
             let position = parent == nil ? try await appendedRootPosition(for: nil, in: board) : .zero
             try checkMapSnapshot(revision, grant: grant, session: session)
             guard let insertion = board.inserting(node, parent: parent, position: position)
@@ -507,21 +531,22 @@ extension WorkspaceStore {
         case .update:
             try checkMapRevision(arguments, in: session)
             let node = try mapNode(arguments["nodeId"], in: board)
-            let fields = mapFields(for: node, origin: origin, in: session).filter(\.isEditable)
-            let field: MapField?
-            if let value = arguments["field"] {
-                field = fields.first { $0.name.rawValue == value as? String }
-            } else {
-                field = fields.first
+            var updated = node
+            if arguments["text"] != nil || arguments["field"] != nil || arguments["markers"] == nil {
+                let fields = mapFields(for: node, origin: origin, in: session).filter(\.isEditable)
+                let field =
+                    arguments["field"].map { value in fields.first { $0.name.rawValue == value as? String } }
+                    ?? fields.first
+                guard let field, let replace = field.replace else {
+                    throw WorkspaceIssue("Read this topic with get_node to find its editable fields.")
+                }
+                let text = try boundedText(arguments["text"], limit: field.name.byteLimit)
+                let value = field.name == .branch ? try await mapBranchName(text) : text
+                updated = replace(value)
             }
-            guard let field, let replace = field.replace else {
-                throw WorkspaceIssue("Read this topic with get_node to find its editable fields.")
-            }
-            let text = try boundedText(arguments["text"], limit: field.name.byteLimit)
-            let value = field.name == .branch ? try await mapBranchName(text) : text
+            if let patch = arguments["markers"] { try updated.patchMapMarkers(patch, in: board) }
             try checkMapSnapshot(revision, grant: grant, session: session)
             try checkEditable(node.id, in: session)
-            let updated = replace(value)
             if updated != node {
                 let edit = BoardEdit(nodes: [NodeReplacement(id: node.id, node: updated)])
                 try applyMapEdit(edit, change: .edited, highlighting: [node.id], in: session)
@@ -563,6 +588,8 @@ extension WorkspaceStore {
 
     private func mapDraft(_ kind: NodeKind, text: String, cli: AgentCLIKind) -> MapNode {
         switch kind {
+        case .note:
+            return MapNode(content: .note).withDocument(BlockDocument(markdown: text))
         case .text:
             return MapNode(text: text)
         case .project:

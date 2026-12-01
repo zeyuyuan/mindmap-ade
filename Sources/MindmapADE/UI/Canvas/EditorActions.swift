@@ -48,7 +48,10 @@ final class EditorActions {
     var canDeriveAgent = false
     var zoomLabel = "100%"
     var canEdit = false
+    var selectionContainsNote = false
+    var canEditBranch: Bool { canEdit && !selectionContainsNote }
     var canDelete = false
+    var canEditMarkers: Bool { canDelete && !selectionContainsNote }
     var canPromote = false
     var canDemote = false
     var undoTitle = "Undo"
@@ -150,6 +153,8 @@ final class EditorActions {
     func addChild() { activeCanvas?.insertNode(asChild: true) }
     func addSibling() { activeCanvas?.insertNode(asChild: false) }
     func addRoot() { activeCanvas?.insertRoot() }
+    func addNote() { activeCanvas?.insertRoot(asNote: true) }
+    func showMarkers() { activeCanvas?.showMarkers() }
     func edit() { activeCanvas?.editSelection() }
     func delete() { activeCanvas?.deleteSelection() }
     func collapse() { activeCanvas?.toggleCollapse() }
@@ -242,10 +247,14 @@ struct MindMapCommands: Commands {
                 .disabled(actions?.targetBoardID == nil)
         }
         CommandMenu("Node") {
-            Button("Add Child") { actions?.addChild() }.disabled(actions?.canEdit != true)
-            Button("Add Sibling") { actions?.addSibling() }.disabled(actions?.canEdit != true)
+            Button("Node Markers…") { actions?.showMarkers() }.disabled(actions?.canEditMarkers != true)
+            Button("Add Child") { actions?.addChild() }.disabled(actions?.canEditBranch != true)
+            Button("Add Sibling") { actions?.addSibling() }.disabled(actions?.canEditBranch != true)
             Button("Add Root") { actions?.addRoot() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(actions?.canvas == nil || actions?.workspace?.isReadOnly != false)
+            Button("Add Sticky Note") { actions?.addNote() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(actions?.canvas == nil || actions?.workspace?.isReadOnly != false)
             Menu("Add Resource") {
                 Button("Project", systemImage: NodeKind.project.symbol) { actions?.add(.project) }
@@ -258,7 +267,9 @@ struct MindMapCommands: Commands {
                 }
                 .disabled(actions?.canAddExternalGitChanges != true)
             }
-            .disabled(actions?.canvas == nil || actions?.workspace?.isReadOnly != false)
+            .disabled(
+                actions?.canvas == nil || actions?.workspace?.isReadOnly != false
+                    || actions?.selectionContainsNote == true)
             Button("Link Existing Worktree…", systemImage: "link") { actions?.linkWorktree() }
                 .disabled(actions?.canLinkWorktree != true)
             Toggle(
@@ -279,7 +290,7 @@ struct MindMapCommands: Commands {
             Divider()
             Button("Group Under New Topic") { actions?.groupSelection() }
                 .keyboardShortcut("g", modifiers: [.command, .option])
-                .disabled(actions?.canDelete != true)
+                .disabled(actions?.canDelete != true || actions?.selectionContainsNote == true)
             Button("Promote") { actions?.changeLevel(promoting: true) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 .disabled(actions?.canPromote != true)
@@ -288,10 +299,10 @@ struct MindMapCommands: Commands {
                 .disabled(actions?.canDemote != true)
             Button("Move Up") { actions?.moveUp() }
                 .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                .disabled(actions?.canEdit != true)
+                .disabled(actions?.canEditBranch != true)
             Button("Move Down") { actions?.moveDown() }
                 .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                .disabled(actions?.canEdit != true)
+                .disabled(actions?.canEditBranch != true)
             Button("Delete") { actions?.delete() }.disabled(actions?.canDelete != true)
         }
         CommandGroup(after: .toolbar) {

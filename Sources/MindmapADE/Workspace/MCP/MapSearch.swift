@@ -50,6 +50,7 @@ nonisolated enum MapSearch {
         for query: String, in board: MindMapBoard, from start: Traversal, pageSize: Int = 8
     ) async throws -> (matches: [Match], next: Traversal?) {
         var traversal = start
+        let term = Query(query)
         var matches: [Match] = []
         if let first = traversal.buffered {
             matches.append(first)
@@ -57,7 +58,7 @@ nonisolated enum MapSearch {
         }
         while let node = traversal.next(in: board) {
             try Task.checkCancellation()
-            guard let (source, range) = match(query, in: node) else { continue }
+            guard let (source, range) = term.match(in: node) else { continue }
             let scalars = source.unicodeScalars
             let start =
                 scalars.index(range.lowerBound, offsetBy: -64, limitedBy: scalars.startIndex)
@@ -75,18 +76,66 @@ nonisolated enum MapSearch {
         return (matches, nil)
     }
 
-    private static func match(_ query: String, in node: MapNode) -> (String, Range<String.Index>)? {
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        let title = node.title
-        if let range = title.range(of: query, options: options) { return (title, range) }
-        let text = node.mapToolText
-        if text != title, let range = text.range(of: query, options: options) { return (text, range) }
-        if case .agent(let agent) = node.content, let progress = agent.progress,
-            let range = progress.range(of: query, options: options)
-        {
-            return (progress, range)
+    private struct Query {
+        enum Field: String { case tag, priority, icon }
+        let field: Field?
+        let text: String
+
+        init(_ query: String) {
+            if let colon = query.firstIndex(of: ":"), let field = Field(rawValue: query[..<colon].lowercased()) {
+                self.field = field
+                text = query[query.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            } else {
+                field = nil
+                text = query
+            }
         }
-        return nil
+
+        private func find(in value: String) -> (String, Range<String.Index>)? {
+            let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+            if field != nil {
+                guard value.compare(text, options: options) == .orderedSame else { return nil }
+                return (value, value.startIndex..<value.endIndex)
+            }
+            return value.range(of: text, options: options).map { (value, $0) }
+        }
+
+        func match(in node: MapNode) -> (String, Range<String.Index>)? {
+            guard !text.isEmpty else { return nil }
+            if field == nil {
+                let title = node.title
+                if let result = find(in: title) { return result }
+                if node.content.kind.isResource {
+                    let body = node.mapToolText
+                    if body != title, let result = find(in: body) { return result }
+                    if case .agent(let agent) = node.content, let progress = agent.progress,
+                        let result = find(in: progress)
+                    {
+                        return result
+                    }
+                }
+            }
+            guard node.content.kind.supportsMarkers, !node.markers.isEmpty else { return nil }
+            if field == nil || field == .priority, let priority = node.markers.priority,
+                let result = find(in: priority.rawValue)
+            {
+                return result
+            }
+            if field == nil || field == .icon {
+                for icon in node.markers.icons {
+                    if let result = find(in: icon.rawValue) { return result }
+                }
+            }
+            if field == nil || field == .tag {
+                for tag in node.markers.tags {
+                    if tag.aliases.contains(where: { find(in: $0) != nil }) {
+                        let title = tag.name
+                        return (title, title.startIndex..<title.endIndex)
+                    }
+                }
+            }
+            return nil
+        }
     }
 }
 
@@ -94,6 +143,7 @@ extension MapNode {
     nonisolated var mapToolText: String {
         switch content {
         case .text: text
+        case .note: editableDocument.markdown
         case .project(let project): project.details
         case .agent(let agent): agent.task
         case .worktree(let tree): tree.location?.directory ?? title

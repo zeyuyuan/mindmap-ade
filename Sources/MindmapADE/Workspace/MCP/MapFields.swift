@@ -1,3 +1,4 @@
+import BlockDocuments
 import Foundation
 import MindMapCore
 
@@ -40,6 +41,13 @@ extension MapNode {
         }
 
         switch content {
+        case .note:
+            let markdown = editableDocument.markdown
+            return [
+                MapField(name: .text, text: markdown) { value in
+                    value == markdown ? self : self.withDocument(BlockDocument(markdown: value))
+                }
+            ]
         case .text:
             return [
                 MapField(name: .text, text: text) { text in
@@ -77,5 +85,76 @@ extension MapNode {
         case .gitChanges:
             return []
         }
+    }
+}
+
+extension MapNode {
+    var mapMarkers: [String: Any]? {
+        guard content.kind.supportsMarkers else { return nil }
+        return [
+            "priority": markers.priority?.rawValue as Any? ?? NSNull(),
+            "icon": markers.icon?.rawValue as Any? ?? NSNull(),
+            "icons": markers.icons.map(\.rawValue),
+            "tags": markers.tags.map { t in
+                if case .standard(let s) = t { return s.rawValue }
+                return t.name
+            },
+        ]
+    }
+
+    mutating func patchMapMarkers(_ value: Any, in board: MindMapBoard) throws {
+        guard content.kind.supportsMarkers else {
+            throw WorkspaceIssue("Choose a map topic for tags, priority, or icons. Sticky notes accept Markdown text.")
+        }
+        guard let patch = value as? [String: Any], !patch.isEmpty,
+            Set(patch.keys).isSubset(of: ["priority", "icons", "icon", "tags"])
+        else { throw WorkspaceIssue("Provide a markers object containing priority, tags, or icons.") }
+        var next = markers
+        if let p = patch["priority"] {
+            if p is NSNull {
+                next.priority = nil
+            } else if let text = p as? String, let priority = NodePriority(rawValue: text.uppercased()) {
+                next.priority = priority
+            } else {
+                throw WorkspaceIssue("Priority must be P0, P1, P2, P3, or null.")
+            }
+        }
+        if let i = patch["icon"] {
+            if i is NSNull {
+                next.icon = nil
+            } else if content.kind == .text, let text = i as? String, let icon = MarkerIcon(rawValue: text) {
+                next.icon = icon
+            } else {
+                throw WorkspaceIssue("Choose a supported icon for a text topic.")
+            }
+        }
+        if let list = patch["icons"] {
+            guard let names = list as? [String], names.isEmpty || content.kind == .text else {
+                throw WorkspaceIssue("Provide an array of icons for a text topic.")
+            }
+            let icons = try names.map { name in
+                guard let icon = MarkerIcon(rawValue: name) else { throw WorkspaceIssue("Unknown icon: \(name).") }
+                return icon
+            }
+            if patch["icon"] != nil, next.icon != icons.first {
+                throw WorkspaceIssue("When both fields are supplied, icon must match the first entry in icons.")
+            }
+            next.replaceIcons(with: icons)
+        }
+        if let t = patch["tags"] {
+            guard let names = t as? [String], names.count <= 128 else {
+                throw WorkspaceIssue("Provide an array of up to 128 tag names.")
+            }
+            var seen = Set<String>()
+            var list: [NodeTag] = []
+            for name in names where seen.insert(NodeTag.normalized(name)).inserted {
+                guard let tag = board.tag(named: name, creating: true) else {
+                    throw WorkspaceIssue("Provide a nonempty tag name of up to 128 UTF-8 bytes.")
+                }
+                if !list.contains(tag) { list.append(tag) }
+            }
+            next.tags = list
+        }
+        markers = next
     }
 }

@@ -2,13 +2,46 @@ import AppKit
 import MindMapCore
 
 enum CanvasStyle {
+    static func priorityColors(_ priority: NodePriority, dark: Bool, contrast: Bool) -> (NSColor, NSColor) {
+        let pair: (Int, Int) =
+            switch (priority, dark) {
+            case (.p0, false): (0xb62c40, 0xffffff)
+            case (.p1, false): (0xf2bf63, 0x442f09)
+            case (.p2, false): (0x32649e, 0xffffff)
+            case (.p3, false): (0x5c6470, 0xffffff)
+            case (.p0, true): (0xfc96a2, 0x531222)
+            case (.p1, true): (0xf5c276, 0x422c09)
+            case (.p2, true): (0x91bff4, 0x153453)
+            case (.p3, true): (0xb5beca, 0x293441)
+            }
+        func color(_ rgb: Int) -> NSColor {
+            NSColor(
+                srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        return (color(pair.0), contrast ? (pair.1 == 0xffffff ? .white : .black) : color(pair.1))
+    }
+
     static let nodeRadius: CGFloat = 10
     static let rootNodeRadius: CGFloat = 12
+    static let noteRadius: CGFloat = 4
+    nonisolated static let noteHeaderHeight: CGFloat = 20
+    nonisolated static let noteGripSize = CGSize(width: 24, height: 2)
+    static let expandedNoteSize = CGSize(width: 600, height: 480)
+    static let expandedNoteMargin: CGFloat = 16
+    static let expandedNoteBottomInset: CGFloat = 48
+    nonisolated static func noteGripFrame(width: CGFloat) -> CGRect {
+        CGRect(
+            x: (width - noteGripSize.width) / 2, y: (noteHeaderHeight - noteGripSize.height) / 2,
+            width: noteGripSize.width, height: noteGripSize.height)
+    }
+
+    static let noteCascadeOffset: CGFloat = 20
     static let resourceIconRadius: CGFloat = 6
     static let agentStatusDotSize: CGFloat = 7
     static let agentStatusDotGap: CGFloat = 8
     static let borderWidth: CGFloat = 1
-    static let selectedBorderWidth: CGFloat = 2
+    static let selectedBorderWidth: CGFloat = 1.5
     static let edgeWidth: CGFloat = 1.4
     static let rootEdgeWidth: CGFloat = 2
     static let highlightedEdgeWidth: CGFloat = 2
@@ -20,6 +53,7 @@ enum CanvasStyle {
     static let dropHorizontalReach: CGFloat = 24
     static let dropVerticalReach: CGFloat = 12
     static let dropOutlinePadding: CGFloat = 4
+    static let dropOutlineWidth: CGFloat = 2
     static let draggedTopicOpacity: Float = 0.72
     static let unfocusedBranchOpacity: Float = 0.24
     static let dragPanEdge: CGFloat = 36
@@ -49,6 +83,7 @@ enum CanvasStyle {
     static let agentEditFadeDuration: TimeInterval = 2
     static let agentEditTintFraction: CGFloat = 0.14
     static var agentEditColor: NSColor { .systemGreen }
+    static let commandPickerWidth: CGFloat = 264
     static let formWidth: CGFloat = 384
     static let formMaximumBodyHeight: CGFloat = 344
     static let formPadding: CGFloat = 16
@@ -124,6 +159,13 @@ enum CanvasStyle {
         dark: NSColor(srgbRed: 0.155, green: 0.163, blue: 0.182, alpha: 1),
         highContrastLight: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
         highContrastDark: NSColor(srgbRed: 0.175, green: 0.183, blue: 0.205, alpha: 1)
+    )
+
+    static let notePaperColor = dynamicColor(
+        light: NSColor(srgbRed: 1, green: 0.94, blue: 0.72, alpha: 1),
+        dark: NSColor(srgbRed: 0.32, green: 0.27, blue: 0.14, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 1, green: 0.91, blue: 0.60, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.26, green: 0.21, blue: 0.10, alpha: 1)
     )
 
     static let cardHoverBackgroundColor = dynamicColor(
@@ -204,7 +246,7 @@ enum CanvasStyle {
             return (.controlAccentColor, NSColor.controlAccentColor.withAlphaComponent(tileAlpha))
         case .gitChanges:
             return (.systemOrange, NSColor.systemOrange.withAlphaComponent(tileAlpha))
-        case .text:
+        case .text, .note:
             return (.labelColor, .tertiarySystemFill)
         }
     }
@@ -264,8 +306,9 @@ enum CanvasStyle {
             weight: root ? .semibold : .regular)
     }
 
-    static func font(depth: Int, isResource: Bool = false) -> NSFont {
-        if isResource { return resourceTitleFont }
+    static func font(depth: Int, kind: NodeKind = .text) -> NSFont {
+        if kind == .note { return font(root: false) }
+        if kind.isResource { return resourceTitleFont }
         switch depth {
         case 0: return font(root: true)
         case 1: return .systemFont(ofSize: MapMetrics.fontSize, weight: .medium)
@@ -277,8 +320,9 @@ enum CanvasStyle {
         .systemFont(ofSize: MapMetrics.fontSize, weight: .semibold)
     }
 
-    static func nodeCornerRadius(root: Bool, isResource: Bool) -> CGFloat {
-        root && !isResource ? rootNodeRadius : nodeRadius
+    static func nodeCornerRadius(root: Bool, kind: NodeKind) -> CGFloat {
+        if kind == .note { return noteRadius }
+        return root && kind == .text ? rootNodeRadius : nodeRadius
     }
 
     static var activeAgentBackground: NSColor {

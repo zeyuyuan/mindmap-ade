@@ -35,6 +35,7 @@ Defined in `Sources/MindMapCore/Layout.swift`, in `MapMetrics`. Sizes are world-
 | `minimumNodeWidth` | 96 pt | Minimum topic width |
 | `maximumTextWidth` | 220 pt | Text wrapping width |
 | `minimumNodeHeight` | 36 pt | Minimum text topic height |
+| `noteSize` | 192 × 160 pt | Base size of a canvas note, including room for its first tag row. Additional tag or header rows extend the paper downward |
 | `resourceMinimumWidth` / `resourceHeight` | 204 / 52 pt | Resource cards with an icon, title, and type or status |
 | `resourceDetailHeight` | 16 pt | Secondary line for a resource card |
 | `resourceIconSize` / `resourceIconGap` | 28 / 8 pt | Leading resource icon tile and space between the tile and the text |
@@ -44,7 +45,39 @@ Defined in `Sources/MindMapCore/Layout.swift`, in `MapMetrics`. Sizes are world-
 | `horizontalGap` / `verticalGap` | 64 / 16 pt | Parent-to-child and sibling-subtree separation |
 | `rootGap` | 64 pt | Separation when adding a root after an existing tree |
 
-Empty text displays the secondary placeholder “New topic”. Content remains plain text. Center the typographic line box for single-line topics and the empty editor. Place multiple lines from the top inset, including explicit blank lines. Complete text is retained even when the preview is clipped. Topic width depends only on text; adding or folding children does not reserve space inside the card.
+Sticky notes use `CanvasStyle.noteRadius` (4 pt) and `notePaperColor` in both the preview and the editor. The paper's sRGB values are (1, 0.94, 0.72) in light mode and (0.32, 0.27, 0.14) in dark mode. Increased contrast uses (1, 0.91, 0.60) and (0.26, 0.21, 0.10), respectively. The top strip (`noteHeaderHeight`, 20 pt) holds a centered `noteGripSize` (24 × 2 pt) in tertiary label color. The compact editor's trailing system button expands the same paper to `expandedNoteSize` (up to 600 × 480 pt), with a 16 pt `expandedNoteMargin` and 48 pt `expandedNoteBottomInset` above the floating controls. The area below the grip belongs to the Markdown body in both sizes. The note’s canvas menu offers Edit, Expand, Copy, and Delete. Notes sit above all branches. Successive keyboard-created notes cascade by `noteCascadeOffset` (20 pt) from the selected visible note.
+
+The editor and preview share `DocumentPresentation` typography. Use 13 pt system body, semibold headings at 20, 16, and 14 pt, and system monospace for code. Blocks have 4 pt paragraph spacing, 16 pt hanging indents for lists and quotes, 8 pt vertical padding, and a 20 pt leading and trailing gutter. Use system link color, secondary label color for quotes and completed tasks, and a strike through completed task text. The leading gutter reveals the current block's 10 pt drag handle at 55% opacity. A 4 pt drag threshold reveals a 2 pt system accent insertion line. Render the paper on the canvas at world scale and its expanded surface at system scale.
+
+Empty ordinary topics display the secondary placeholder “New topic” and use plain text. Center the typographic line box for single-line topics and the empty editor. Place multiple lines from the top inset, including explicit blank lines. Complete text is retained even when the preview is clipped. Text and visible markers determine card width. Branch controls sit outside the card.
+
+### Node markers
+
+For a selection of map topics, the native context menu starts with a horizontal palette of three frequently used markers and an ellipsis. These image-only commands have English tooltips and accessibility labels. Each button draws the glyph at a fixed size on the display's pixel grid. Hovering or focusing an available shortcut draws a thin neutral underline. An applied shortcut has a thicker accent underline, split into two dashes when only some selected nodes have the marker. This underline extends slightly under the pointer or keyboard focus. The same applied marks appear in the priority and icon grids. The area behind each glyph stays transparent throughout menu tracking.
+
+The ellipsis opens a rounded child panel beside the node. Clicking a marker on a card opens its category directly. The panel uses the system popover material, a one-pixel separator stroke and the system window shadow. It moves to the other side near a window edge. Escape and clicks outside dismiss it. Tags use a native search field and a checkmarked list. Priority shows four labeled circles in one row. Icons use a four-column grid with English names on hover. Each click toggles one icon and keeps the picker open. A mixed choice applies to the full selection. Clear Icons removes all decorative icons in one edit.
+
+| Swift token | Size | Use |
+| --- | --- | --- |
+| `MarkerGeometry.disc` | 16 pt | Visible extent of canvas priority badges and leading icons, and the minimum chip height |
+| `pickerGlyph` / `shortcutSize` / `selectionMark` | 20 / 24 / 12 × 2 pt | Glyph extent in the picker, shortcuts, and slash suggestions, shortcut artwork height including its underline, and applied underline size. Focus uses an 8 × 1 pt neutral line for available shortcuts and a 16 × 2 pt accent line for applied shortcuts |
+| `panelGap` / `panelRadius` | 8 / 12 pt | Clearance from the node or screen edge and outer corner radius |
+| `panelSurfaceOpacity` | 0.80 | System control background over popover material for legible glyphs on a busy map |
+| `gap` / `MapMetrics.verticalPadding` | 4 / 8 pt | Spacing between chips and rows, and clearance below the final row |
+| `fontSize` / `tagGlyph` | 11 / 10 pt | Tag label size and visible extent of its colored icon. Center the icon with 3 pt above and below in a single-line chip. Long names wrap inside their chip when they exceed the available width |
+| `CanvasStyle.commandPickerWidth` / `MarkerGeometry.pickerRowHeight` | 264 / 28 pt | Marker picker and slash suggestion width, and marker picker row height |
+| `pickerInset` / `iconCellHeight` / `choiceRadius` | 12 / 36 / 8 pt | Panel inset, icon cell height, and grid hover radius |
+
+Priority starts the title with a solid circle and centered semibold P0–P3 code. Decorative icons follow in selection order and share the vertical center of the title block with the priority badge. Resource icons align beside the title and subtitle together. All tags flow in their saved order below the content, starting at the leading padding on each row. A topic can widen to fit its longest chip up to the standard text width. Extra rows add height below the title. `CanvasStyle.priorityColors` provides the following fill and lettering pairs.
+
+| Code | Light fill / lettering | Dark fill / lettering |
+| --- | --- | --- |
+| P0 | `#B62C40` / `#FFFFFF` | `#FC96A2` / `#531222` |
+| P1 | `#F2BF63` / `#442F09` | `#F5C276` / `#422C09` |
+| P2 | `#32649E` / `#FFFFFF` | `#91BFF4` / `#153453` |
+| P3 | `#5C6470` / `#FFFFFF` | `#B5BECA` / `#293441` |
+
+Increased contrast uses pure white or black priority lettering and a visible contour around tag capsules. Every tag uses the same symbol and tint in the menu, picker, and canvas. Its canvas capsule pairs the symbol with the label over a 5.5% label-color fill in light appearance or 10% in dark appearance. Scale symbols by their visible outline, preserve their aspect ratio, and center them in the same square as a priority badge at that level. Bug uses a beetle outline and Blocked uses a prohibition sign. Their ink blends toward the system label color by 30% in light appearance, 22% in dark appearance and 55% with increased contrast. Built-in names, command suggestions and menu text use English. Custom tags display their author's spelling in every language. Resource cards keep their existing type symbol.
 
 ## Canvas and Chrome Tokens
 
@@ -55,13 +88,13 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 | `nodeRadius` / `rootNodeRadius` | 10 / 12 pt | Continuous squircle corners for standard/resource topics and root text topics |
 | `resourceIconRadius` | 6 pt | Concentric continuous corners for the leading resource icon tile |
 | `agentStatusDotSize` / `agentStatusDotGap` | 7 / 8 pt | Live status dot on Agent cards and spacing from the title |
-| `borderWidth` / `selectedBorderWidth` | 1 / 2 pt | Normal and selected topic outlines |
+| `borderWidth` / `selectedBorderWidth` | 1 / 1.5 pt | Normal and selected topic outlines |
 | `edgeWidth` / `rootEdgeWidth` / `highlightedEdgeWidth` | 1.4 / 2 / 2 pt | Curved connector widths for standard branches, root branches, and the selected ancestor lineage |
 | `viewportOverscan` | 160 pt | Preload margin outside the visible canvas |
 | `fitPadding` / `minimumFitPadding` / `fitPaddingFraction` | 64 pt / 16 pt / 0.10 | Fit and reveal padding uses a tenth of the canvas's shorter side, within these bounds |
 | `dragThreshold` | 4 pt | Pointer travel before starting a drag |
 | `dropHorizontalReach` / `dropVerticalReach` | 24 / 12 pt | Reach outside a topic for drag targets, capped at half the horizontal branch gap and the vertical branch gap in world coordinates |
-| `dropOutlinePadding` | 4 pt | Inset between the target topic and its drop outline |
+| `dropOutlinePadding` / `dropOutlineWidth` | 4 / 2 pt | Inset and stroke width of the drop outline around a target topic |
 | `draggedTopicOpacity` | 0.72 | Allows prospective drop targets to remain visible under the dragged branch |
 | `unfocusedBranchOpacity` | 0.24 | Cards and connectors outside the focused branch |
 | `dragPanEdge` / `dragPanSpeed` | 36 pt / 680 pt per second | Edge zone and maximum speed for panning during a branch drag |
@@ -98,7 +131,7 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 
 `MapCamera.minimumScale` is 0.000001 and `maximumScale` is 4, allowing Fit Content to include very large maps. Sub-percent magnification displays fractional percentages. Editing below 75% aims for 100%; editing is capped at 150% and reduced as needed to fit the topic's width. Fit Content enlarges no further than 150%. Camera changes preserve their anchor. Native sidebar controls use system sizing.
 
-Selection uses the system accent outline with a soft accent focus glow shadow, and highlights the selected topic's ancestor connector lineage in `highlightedEdgeColor`. Unselected cards use subtle depth-tiered ambient shadows (via cached `shadowPath`, disabled below `textDetailScale`) and continuous corner curves rather than custom glass on map content. Hovering a topic or disclosure control elevates its border and surface cleanly. Disable implicit layer animations during pointer manipulation.
+Selection uses a 1.5 pt system accent outline and highlights the selected topic's ancestor connectors in `highlightedEdgeColor`. All cards use depth-tiered neutral shadows with a cached `shadowPath` and continuous corners. Shadows disappear below `textDetailScale`. Hovering a topic or disclosure control elevates its border and surface. Disable implicit layer animations during pointer manipulation.
 
 During a branch drag, use the system accent to outline a prospective parent or draw a solid insertion line for a sibling. The floating status pill describes the result of releasing at the current point.
 

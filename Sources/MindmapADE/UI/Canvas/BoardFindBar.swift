@@ -32,8 +32,9 @@ struct BoardFindBar: View {
         let shape = RoundedRectangle(cornerRadius: CanvasStyle.findBarCornerRadius, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: CanvasStyle.findRowPadding) {
-                TopicSearchField(
-                    query: $query, focusRequest: actions.findFocusRequest,
+                CanvasSearchField(
+                    query: $query, placeholder: "Find in this board", accessibilityLabel: "Find topics",
+                    focusRequest: actions.findFocusRequest,
                     moveSelection: moveSelection, submit: jumpToSelection, close: actions.closeFind,
                     focusChanged: { actions.findFieldHasFocus = $0 })
                 Button("Close Find", systemImage: "xmark", action: actions.closeFind)
@@ -189,61 +190,6 @@ struct BoardFindBar: View {
             else { return }
             results = Results(request: current.request, matches: current.matches + page.matches, next: page.next)
             if moveSelection, let first = page.matches.first { selectedID = first.id }
-        }
-    }
-}
-
-private struct TopicSearchField: NSViewRepresentable {
-    @Binding var query: String
-    let focusRequest: Int
-    let moveSelection: (Int) -> Void
-    let submit: () -> Void
-    let close: () -> Void
-    let focusChanged: (Bool) -> Void
-
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
-        field.placeholderString = "Find in this board"
-        field.setAccessibilityLabel("Find topics")
-        field.delegate = context.coordinator
-        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return field
-    }
-
-    func updateNSView(_ field: NSSearchField, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        if field.stringValue != query { field.stringValue = query }
-        guard coordinator.focusRequest != focusRequest else { return }
-        coordinator.focusRequest = focusRequest
-        DispatchQueue.main.async { [weak field] in field?.selectText(nil) }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var parent: TopicSearchField
-        var focusRequest: Int?
-
-        init(_ parent: TopicSearchField) { self.parent = parent }
-
-        func controlTextDidBeginEditing(_ notification: Notification) { parent.focusChanged(true) }
-        func controlTextDidEndEditing(_ notification: Notification) { parent.focusChanged(false) }
-
-        func controlTextDidChange(_ notification: Notification) {
-            if let field = notification.object as? NSSearchField { parent.query = field.stringValue }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
-            switch selector {
-            case #selector(NSResponder.moveUp(_:)): parent.moveSelection(-1)
-            case #selector(NSResponder.moveDown(_:)): parent.moveSelection(1)
-            case #selector(NSResponder.insertNewline(_:)): parent.submit()
-            case #selector(NSResponder.cancelOperation(_:)): parent.close()
-            default: return false
-            }
-            return true
         }
     }
 }

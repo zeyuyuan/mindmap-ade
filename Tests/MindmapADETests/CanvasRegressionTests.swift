@@ -1,4 +1,5 @@
 import AppKit
+import BlockDocuments
 import Testing
 
 @testable import MindMapCore
@@ -27,7 +28,7 @@ actor MemoryWorkspaceDisk: WorkspacePersistence {
 }
 
 @MainActor
-private final class CanvasFixture {
+final class CanvasFixture {
     let actions = EditorActions()
     let view: MindMapCanvasView
     let window: NSWindow
@@ -122,6 +123,113 @@ private final class CanvasFixture {
 @Suite(.serialized)
 @MainActor
 struct CanvasRegressionTests {
+    @Test func mixedDropReparentsTheBranchAndTranslatesTheStickyNoteInOneEdit() throws {
+        var board = MindMapBoard(root: MapNode(text: "Plan"))
+        let root = board.roots[0].id
+        let branch = try #require(board.inserting(text: "Build", parent: root))
+        board.apply(branch.edit)
+        let target = try #require(board.inserting(text: "Release", parent: root))
+        board.apply(target.edit)
+        let note = try #require(board.inserting(MapNode(content: .note), parent: nil, position: CGPoint(x: 240, y: 80)))
+        board.apply(note.edit)
+        let before = board
+        let destination = CGPoint(x: 300, y: -28)
+        var drag = try #require(BranchDrag(selection: [branch.id, note.id], board: board))
+        drag.target = .child(target.id)
+        let inverse = board.apply(try #require(drag.dropEdit(in: board, positions: [note.id: destination])))
+        #expect(board.parents[branch.id] == target.id)
+        #expect(board.roots.last == RootPlacement(id: note.id, position: destination))
+        board.apply(inverse)
+        #expect(board == before)
+    }
+
+    @Test func stickyNoteIsCreatedAtThePointerAndDragsOverATopicAtFractionalZoom() async throws {
+        let disk = MemoryWorkspaceDisk()
+        let workspace = WorkspaceStore(disk: disk)
+        await workspace.loadIfNeeded()
+        let session = try #require(workspace.boards.first)
+        let root = session.board.roots[0]
+        let camera = MapCamera(scale: 1.25, translation: CGPoint(x: 300, y: 200))
+        workspace.cameras[session.id] = camera
+        let canvas = CanvasFixture(workspace: workspace, session: session)
+        defer { canvas.close() }
+        try await canvas.ready()
+        let point = CGPoint(x: 610, y: 315)
+        let menu = try #require(canvas.view.menu(for: canvas.event(.rightMouseDown, at: point)))
+        let item = try #require(menu.item(withTitle: "Add Sticky Note"))
+        menu.performActionForItem(at: menu.index(of: item))
+        let id = try #require(canvas.view.selected.first)
+        let origin = camera.worldPoint(point)
+        #expect(session.board.roots.last == RootPlacement(id: id, position: origin))
+        #expect(session.board.nodes[id]?.content.kind == .note)
+        try await canvas.waitForSelectedTopic("Empty note")
+        let editor = try #require(canvas.editor)
+        #expect(editor.textContainerOrigin.y == MapMetrics.verticalPadding)
+        #expect(!canvas.view.textView(editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        let body = "Release notes\n验证拖动"
+        try canvas.type(body)
+        try await workspace.flush()
+        #expect(await disk.snapshot().boards.first?.nodes[id]?.text == body)
+        let submit = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: canvas.window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        #expect(canvas.view.performKeyEquivalent(with: submit))
+        #expect(canvas.editor == nil && session.board.nodes[id]?.text == body)
+        let beforeMove = session.board
+        let from = CGPoint(x: point.x + 10, y: point.y + 10)
+        let to = camera.viewPoint(CGPoint(x: 40, y: 16))
+        try canvas.drag(from: from, to: to)
+        let moved = RootPlacement(id: id, position: CGPoint(x: 32, y: 8))
+        #expect(session.board.roots == [root, moved])
+        #expect(session.board.nodes[root.id]?.children.isEmpty == true)
+        canvas.view.undoCommand()
+        #expect(session.board == beforeMove)
+        canvas.view.redoCommand()
+        #expect(session.board.roots.last == moved)
+        try await workspace.flush()
+        #expect(await disk.snapshot().boards.first == session.board)
+    }
+
+    @Test func oneClickTogglesAPreviewTaskAndExpandedEditingKeepsTheSameTextView() async throws {
+        let note = MapNode(content: .note).withDocument(BlockDocument(markdown: "# Release\n- [ ] Ship\n- [x] Build"))
+        let disk = MemoryWorkspaceDisk(board: MindMapBoard(root: note))
+        let workspace = WorkspaceStore(disk: disk)
+        await workspace.loadIfNeeded()
+        let session = try #require(workspace.boards.first)
+        workspace.cameras[session.id] = MapCamera(scale: 1.25, translation: CGPoint(x: 120, y: 60))
+        let canvas = CanvasFixture(workspace: workspace, session: session)
+        defer { canvas.close() }
+        try await canvas.ready()
+        #expect(canvas.editor == nil)
+        canvas.view.editSelection()
+        let view = try #require(canvas.editor as? DocumentTextView)
+        let marker = (view.string as NSString).range(of: "☐")
+        let screen = view.firstRect(forCharacterRange: marker, actualRange: nil)
+        let point = canvas.view.convert(
+            canvas.window.convertPoint(fromScreen: CGPoint(x: screen.midX, y: screen.midY)), from: nil)
+        workspace.commitEdits()
+        #expect(canvas.editor == nil)
+        try canvas.click(point)
+        let active = try #require(canvas.editor as? DocumentTextView)
+        #expect(active.document.blocks[1].kind == .completedTask)
+        let selection = active.selectedRange()
+        let expand = try #require(canvas.view.accessibilityChildren()?.compactMap { $0 as? NSButton }.first)
+        expand.performClick(nil)
+        #expect(canvas.editor === active && active.selectedRange() == selection)
+        #expect(expand.accessibilityLabel() == "Collapse Sticky Note")
+        try await workspace.flush()
+        #expect(await disk.snapshot().boards.first?.nodes[note.id]?.document == active.document)
+        _ = canvas.view.textView(active, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(canvas.editor === active && expand.accessibilityLabel() == "Expand Sticky Note")
+        workspace.commitEdits()
+        #expect(session.board.nodes[note.id]?.document?.blocks[1].kind == .completedTask)
+        #expect(session.layoutRevision == 0)
+        canvas.view.undoCommand()
+        #expect(session.board.nodes[note.id] == note)
+    }
+
     @Test func addingAnotherSiblingToTheFirstRootKeepsBothExistingTreesInPlace() async throws {
         let workspace = WorkspaceStore(disk: MemoryWorkspaceDisk())
         await workspace.loadIfNeeded()
@@ -1045,10 +1153,13 @@ struct CanvasRegressionTests {
         let root = MapNode(text: "First topic")
         let longText = String(repeating: "e\u{301} 中文 👩🏽‍💻\n", count: 700)
         let second = MapNode(text: longText)
+        var note = MapNode(content: .note).withDocument(.init(markdown: "- [ ] Check logs"))
+        note.markers = NodeMarkers(priority: .p0, tags: [.standard(.bug)], icons: [.pin, .star])
         let agent = MapNode(content: .agent(AgentTopic(task: "Read the canvas")))
         var board = MindMapBoard(root: root)
         board.apply(try #require(board.inserting(second, parent: nil, position: CGPoint(x: 0, y: 84))).edit)
         board.apply(try #require(board.inserting(agent, parent: nil, position: CGPoint(x: 380, y: 0))).edit)
+        board.apply(try #require(board.inserting(note, parent: nil, position: CGPoint(x: 630, y: 0))).edit)
         for index in 1...51 {
             let position = CGPoint(x: 500, y: index * 64)
             board.apply(try #require(board.inserting(text: "Topic \(index)", parent: nil, position: position)).edit)
@@ -1137,6 +1248,13 @@ struct CanvasRegressionTests {
         #expect(noLongerSelected["isError"] as? Bool == true)
         try canvas.click(CGPoint(x: 148, y: 118))
         #expect(try ids(await selection()) == [root.id.uuidString])
+
+        canvas.view.jumpToTopic(note.id)
+        let selectedNote = try await selection(["nodeId": note.id.uuidString])
+        #expect(selectedNote["text"] as? String == "- [ ] Check logs" && selectedNote["markers"] == nil)
+        let noteList = try #require((try await selection())["nodes"] as? [[String: Any]])
+        #expect(
+            noteList.count == 1 && noteList.first?["kind"] as? String == "note" && noteList.first?["markers"] == nil)
 
         canvas.actions.targetBoardID = UUID()
         #expect(try ids(await selection()).isEmpty)

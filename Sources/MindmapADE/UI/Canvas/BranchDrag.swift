@@ -12,6 +12,7 @@ struct BranchDrag {
 
     let ids: Set<UUID>
     let rootIDs: Set<UUID>
+    let noteIDs: Set<UUID>
     private let movedIDs: Set<UUID>
     private let resources: [UUID: BranchResources]
     var offset = CGSize.zero
@@ -22,6 +23,7 @@ struct BranchDrag {
         let branches = board.topLevelSelection(selection)
         guard !branches.isEmpty else { return nil }
         ids = Set(branches)
+        noteIDs = ids.filter { board.nodes[$0]?.content.kind == .note }
         rootIDs = ids.intersection(board.roots.map(\.id))
         movedIDs = branches.reduce(into: Set<UUID>()) { $0.formUnion(board.descendants(of: $1)) }
         resources = board.resources(in: branches)
@@ -32,8 +34,10 @@ struct BranchDrag {
     }
 
     func target(at world: CGPoint, layout: MapLayout, board: MindMapBoard, scale: CGFloat) -> Target {
+        if noteIDs == ids { return .root }
         let hit = layout.hitTest(world, excluding: ids)
         if let hit, movedIDs.contains(hit) { return .invalid(nil) }
+        if let hit, board.nodes[hit]?.content.kind == .note { return validated(.root, under: nil, in: board) }
         guard
             let node = hit.flatMap({ layout.nodes[$0] })
                 ?? nearbyNode(at: world, layout: layout, board: board, scale: scale)
@@ -56,7 +60,9 @@ struct BranchDrag {
         var nearest: PlacedNode?
         var nearestDistance = CGFloat.infinity
         for id in layout.visibleNodes(in: query).reversed() {
-            guard !movedIDs.contains(id), board.nodes[id] != nil, let node = layout.nodes[id] else { continue }
+            guard !movedIDs.contains(id), let topic = board.nodes[id], topic.content.kind != .note,
+                let node = layout.nodes[id]
+            else { continue }
             let frame = node.frame
             let distance = hypot(
                 max(frame.minX - world.x, world.x - frame.maxX, 0),
@@ -73,5 +79,35 @@ struct BranchDrag {
             return .invalid(problem)
         }
         return target
+    }
+
+    func dropEdit(in board: MindMapBoard, positions: [UUID: CGPoint]) -> BoardEdit? {
+        let branches = ids.subtracting(noteIDs)
+        var edit: BoardEdit?
+        switch target {
+        case .root:
+            // The last note in document order is the top sheet in an overlapping stack.
+            return board.movingBranches(
+                ids, to: nil, at: branches.isEmpty ? board.roots.count : nil, positions: positions)
+        case .child(let parent):
+            edit = board.movingBranches(branches, to: parent)
+        case .sibling(let target, let after):
+            guard board.nodes[target] != nil else { return nil }
+            let parent = board.parents[target]
+            let siblings = parent.flatMap { board.nodes[$0]?.children } ?? board.roots.map(\.id)
+            let filtered = siblings.filter { !branches.contains($0) }
+            guard let index = filtered.firstIndex(of: target) else { return nil }
+            edit = board.movingBranches(branches, to: parent, at: index + (after ? 1 : 0), positions: positions)
+        case .invalid, nil:
+            return nil
+        }
+        // When a mixed selection attaches to a tree, carry its loose notes by the same offset.
+        guard !noteIDs.isEmpty else { return edit }
+        var roots = edit?.roots ?? board.roots
+        for index in roots.indices where noteIDs.contains(roots[index].id) {
+            if let position = positions[roots[index].id] { roots[index].position = position }
+        }
+        guard roots != board.roots else { return edit }
+        return BoardEdit(nodes: edit?.nodes ?? [], roots: roots)
     }
 }

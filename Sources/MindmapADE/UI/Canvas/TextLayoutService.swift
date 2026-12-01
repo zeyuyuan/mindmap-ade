@@ -88,7 +88,11 @@ nonisolated struct TopicMeasurements {
                 metrics[id] = draft.size
                 continue
             }
-            let isResource = node.content.kind != .text
+            if node.content.kind == .note {
+                metrics[id] = MapMetrics.noteSize
+                continue
+            }
+            let isResource = node.content.kind.isResource
             let fontName: String
             let fontSize: CGFloat
             if isResource {
@@ -117,7 +121,7 @@ nonisolated struct TopicMeasurements {
                     measure(Key(text: suggestion, fontName: key.fontName, fontSize: key.fontSize, resource: true)).width
                 )
             }
-            metrics[id] = size
+            metrics[id] = MarkerGeometry.size(size, markers: node.markers, kind: node.content.kind)
         }
         if sizes.count > 20_000 { sizes.removeAll(keepingCapacity: true) }
         return TreeLayout.make(board: board, sizes: metrics, expandedAncestors: expandedAncestors)

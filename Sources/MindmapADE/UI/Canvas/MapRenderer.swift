@@ -1,4 +1,5 @@
 import AppKit
+import BlockDocuments
 import MindMapCore
 import QuartzCore
 
@@ -31,8 +32,11 @@ final class TopicLayer {
     private let disclosureGlyph = CAShapeLayer()
     private let disclosureCount = TopicTextRenderer()
     private var previousText: String?
+    private var previousDocument: BlockDocument?
+    private var markerDecoration: MarkerDecoration?
+    private var noteGrip: CALayer?
     private var previousDepth = -1
-    private var previousIsResource = false
+    private var previousKind: NodeKind?
     private var previousColor: CGColor?
     private var attributedTitle = NSAttributedString(string: "")
     private var previousCount = -1
@@ -71,51 +75,91 @@ final class TopicLayer {
         let title = node.title
         let detail = runtimeDetail ?? node.detail
         let kind = node.content.kind
-        let isResource = kind != .text
+        let isResource = kind.isResource
+        let isNote = kind == .note
         let root = depth == 0
-        let radius = CanvasStyle.nodeCornerRadius(root: root, isResource: isResource)
+        let radius = CanvasStyle.nodeCornerRadius(root: root, kind: kind)
         if layer.cornerRadius != radius { layer.cornerRadius = radius }
-
-        let foreground = (node.text.isEmpty && !isResource ? NSColor.secondaryLabelColor : .labelColor).cgColor
-        if previousText != title || previousDepth != depth || previousIsResource != isResource
-            || previousColor != foreground
-        {
-            attributedTitle = NSAttributedString(
-                string: title,
-                attributes: [
-                    .font: CanvasStyle.font(depth: depth, isResource: isResource),
-                    .foregroundColor: NSColor(cgColor: foreground) ?? .labelColor,
-                ])
-            previousText = title
-            previousDepth = depth
-            previousIsResource = isResource
-            previousColor = foreground
-        }
 
         let bounds = layer.bounds
         let hidesText = scale < CanvasStyle.textDetailScale
+        var contentHeight = bounds.height
+        let showsMarkers = kind.supportsMarkers && !hidesText && (!isEditingTitle || isResource)
+        if markerDecoration != nil || (!node.markers.isEmpty && showsMarkers) {
+            let decoration = markerDecoration ?? MarkerDecoration()
+            contentHeight = decoration.update(
+                in: layer, markers: showsMarkers ? node.markers : NodeMarkers(),
+                size: bounds.size, kind: kind, scale: contentsScale)
+            markerDecoration = decoration
+        }
+        let placeholder =
+            !isResource && node.text.isEmpty && (node.document?.blocks.first?.kind ?? .paragraph) == .paragraph
+        let foreground = (placeholder ? NSColor.secondaryLabelColor : .labelColor).cgColor
         let showsAgentDot = kind == .agent && agentRunState != nil && !hidesText
-        let textX = MapMetrics.horizontalPadding + (isResource ? MapMetrics.resourceIconInset : 0)
+        let afterMarkers = MapMetrics.horizontalPadding + MarkerGeometry.leadingInset(node.markers, kind: kind)
+        let textX =
+            isNote ? DocumentPresentation.gutter : afterMarkers + (isResource ? MapMetrics.resourceIconInset : 0)
         let statusTrailingInset: CGFloat =
             showsAgentDot ? CanvasStyle.agentStatusDotSize + CanvasStyle.agentStatusDotGap : 0
         let trailingPadding =
-            (isResource ? MapMetrics.horizontalPadding : MapMetrics.textTrailingPadding(at: bounds.height))
+            (isNote
+                ? DocumentPresentation.gutter
+                : (isResource ? MapMetrics.horizontalPadding : MapMetrics.textTrailingPadding(at: contentHeight)))
             + statusTrailingInset
         let textWidth = max(1, bounds.width - textX - trailingPadding)
+        let noteHeader = isNote ? CanvasStyle.noteHeaderHeight : 0
         let titleHeight =
             isResource
-            ? bounds.height - MapMetrics.resourceDetailHeight - MapMetrics.verticalPadding * 2 : bounds.height
-        let titlePadding = CGSize(width: textX, height: isResource ? 0 : MapMetrics.verticalPadding)
-        text.configure(
-            attributedTitle, size: CGSize(width: textWidth, height: titleHeight),
-            contentsScale: contentsScale, padding: titlePadding, followsEditorLayout: !isResource)
+            ? contentHeight - MapMetrics.resourceDetailHeight - MapMetrics.verticalPadding * 2
+            : contentHeight - noteHeader
         text.layer.isHidden = hidesText || isEditingTitle
+        if !text.layer.isHidden {
+            if previousText != title || previousDepth != depth || previousKind != kind
+                || previousColor != foreground || previousDocument != node.document
+            {
+                if isNote && !placeholder {
+                    let limit = DocumentPresentation.previewCharacterLimit
+                    let document = node.document ?? BlockDocument(plainText: String(node.text.prefix(limit)))
+                    attributedTitle = DocumentPresentation.attributed(document, previewLimit: limit)
+                } else {
+                    attributedTitle = NSAttributedString(
+                        string: title,
+                        attributes: [
+                            .font: CanvasStyle.font(depth: depth, kind: kind),
+                            .foregroundColor: NSColor(cgColor: foreground) ?? .labelColor,
+                        ])
+                }
+                previousText = title
+                previousDepth = depth
+                previousKind = kind
+                previousColor = foreground
+                previousDocument = node.document
+            }
+            text.configure(
+                attributedTitle, size: CGSize(width: textWidth, height: titleHeight),
+                contentsScale: contentsScale,
+                padding: CGSize(width: textX, height: isResource ? 0 : MapMetrics.verticalPadding),
+                alignment: isResource ? .centered : (isNote ? .top : .topic))
+            if isNote { text.layer.frame.origin.y = noteHeader }
+        }
+        let showsGrip = isNote && !hidesText && !isEditingTitle
+        if showsGrip {
+            let grip = noteGrip ?? CALayer()
+            if noteGrip == nil {
+                layer.addSublayer(grip)
+                noteGrip = grip
+                grip.cornerRadius = CanvasStyle.noteGripSize.height / 2
+            }
+            grip.frame = CanvasStyle.noteGripFrame(width: bounds.width)
+            grip.backgroundColor = NSColor.tertiaryLabelColor.cgColor
+        }
+        noteGrip?.isHidden = !showsGrip
 
-        configureIcon(resourceIcon, tileColor: resourceTileColor)
+        configureIcon(resourceIcon, tileColor: resourceTileColor, x: afterMarkers, contentHeight: contentHeight)
         configureAgentStatusDot(showsAgentDot ? agentRunState : nil)
 
         if isResource {
-            text.layer.frame.origin.y = detail == nil ? (bounds.height - titleHeight) / 2 : MapMetrics.verticalPadding
+            text.layer.frame.origin.y = detail == nil ? (contentHeight - titleHeight) / 2 : MapMetrics.verticalPadding
         }
         if let detail {
             let renderer = detailRenderer ?? TopicTextRenderer()
@@ -146,7 +190,7 @@ final class TopicLayer {
             borderColor = .controlAccentColor
         } else if isHovered {
             borderColor = CanvasStyle.cardHoverBorderColor
-        } else if root && !isResource {
+        } else if root && kind == .text {
             borderColor = CanvasStyle.rootCardBorderColor
         } else if depth >= 2 && !isResource {
             borderColor = CanvasStyle.leafCardBorderColor
@@ -160,7 +204,7 @@ final class TopicLayer {
 
         configureElevation(
             bounds: bounds, radius: radius, depth: depth, isResource: isResource,
-            selected: selected, isHovered: isHovered, hidden: hidesText || (isEditingTitle && !isResource))
+            isHovered: isHovered, hidden: hidesText || (isEditingTitle && !isResource))
 
         let hasChildren = !node.children.isEmpty
         let showsDisclosure = hasChildren && !hidesText && (isCollapsed || showsExpandedDisclosure)
@@ -268,7 +312,7 @@ final class TopicLayer {
 
     private func configureElevation(
         bounds: CGRect, radius: CGFloat, depth: Int, isResource: Bool,
-        selected: Bool, isHovered: Bool, hidden: Bool
+        isHovered: Bool, hidden: Bool
     ) {
         if hidden {
             layer.shadowOpacity = 0
@@ -280,28 +324,20 @@ final class TopicLayer {
             previousShadowRadius = radius
         }
         let isDark = CanvasStyle.isDarkAppearance
-        if selected {
-            layer.shadowColor = NSColor.controlAccentColor.cgColor
-            layer.shadowOpacity = isDark ? 0.42 : 0.24
-            layer.shadowRadius = isDark ? 7 : 6
-            layer.shadowOffset = .zero
-        } else if isHovered {
-            layer.shadowColor = NSColor.black.cgColor
+        layer.shadowColor = NSColor.black.cgColor
+        if isHovered {
             layer.shadowOpacity = isDark ? 0.36 : 0.12
             layer.shadowRadius = 7
             layer.shadowOffset = CGSize(width: 0, height: -2.5)
         } else if depth == 0 && !isResource {
-            layer.shadowColor = NSColor.black.cgColor
             layer.shadowOpacity = isDark ? 0.34 : 0.09
             layer.shadowRadius = 6
             layer.shadowOffset = CGSize(width: 0, height: -2)
         } else if depth <= 1 || isResource {
-            layer.shadowColor = NSColor.black.cgColor
             layer.shadowOpacity = isDark ? 0.28 : 0.07
             layer.shadowRadius = 4
             layer.shadowOffset = CGSize(width: 0, height: -1.5)
         } else {
-            layer.shadowColor = NSColor.black.cgColor
             layer.shadowOpacity = isDark ? 0.20 : 0.045
             layer.shadowRadius = 2.5
             layer.shadowOffset = CGSize(width: 0, height: -1)
@@ -386,17 +422,19 @@ final class TopicLayer {
     }
 
     func configureBackground(
-        showsCard: Bool, depth: Int, isResource: Bool, isHovered: Bool, isActiveAgent: Bool,
+        showsCard: Bool, depth: Int, kind: NodeKind, isHovered: Bool, isActiveAgent: Bool,
         editDeadline: ContinuousClock.Instant?, now: ContinuousClock.Instant
     ) {
         let background: NSColor
-        if isActiveAgent {
+        if kind == .note {
+            background = CanvasStyle.notePaperColor
+        } else if isActiveAgent {
             background = CanvasStyle.activeAgentBackground
         } else if isHovered {
             background = CanvasStyle.cardHoverBackgroundColor
-        } else if depth == 0 && !isResource {
+        } else if depth == 0 && kind == .text {
             background = CanvasStyle.rootCardBackgroundColor
-        } else if depth >= 2 && !isResource {
+        } else if depth >= 2 && kind == .text {
             background = CanvasStyle.leafCardBackgroundColor
         } else {
             background = CanvasStyle.cardBackgroundColor
@@ -434,7 +472,7 @@ final class TopicLayer {
         layer.add(animation, forKey: Self.agentEditFadeKey)
     }
 
-    private func configureIcon(_ image: CGImage?, tileColor: CGColor?) {
+    private func configureIcon(_ image: CGImage?, tileColor: CGColor?, x: CGFloat, contentHeight: CGFloat) {
         guard let image else {
             iconLayer?.isHidden = true
             return
@@ -448,7 +486,7 @@ final class TopicLayer {
         }
         let size = MapMetrics.resourceIconSize
         icon.frame = CGRect(
-            x: MapMetrics.horizontalPadding, y: (layer.bounds.height - size) / 2, width: size, height: size)
+            x: x, y: (contentHeight - size) / 2, width: size, height: size)
         icon.backgroundColor = tileColor ?? NSColor.tertiarySystemFill.cgColor
         if icon.contents as AnyObject? !== image { icon.contents = image }
         icon.isHidden = false
@@ -531,7 +569,7 @@ final class MapRenderer {
             overlay.zPosition = 10
             layer.addSublayer(overlay)
         }
-        dropIndicator.lineWidth = CanvasStyle.selectedBorderWidth
+        dropIndicator.lineWidth = CanvasStyle.dropOutlineWidth
         dropIndicator.lineCap = .round
     }
 
@@ -543,7 +581,7 @@ final class MapRenderer {
             resourceIconScale = contentsScale
             resourceIconAppearanceKey = cacheKey
             resourceIconImages.removeAll(keepingCapacity: true)
-            for kind in NodeKind.allCases where kind != .text {
+            for kind in NodeKind.allCases where kind.isResource {
                 for isActivePane in [false, true] {
                     if isActivePane && kind != .agent && kind != .gitChanges { continue }
                     let symbol: String
@@ -659,12 +697,12 @@ final class MapRenderer {
             let kind = node.content.kind
             let isEditingTitle = editingTitleIDs.contains(id)
             let isActivePaneNode = (kind == .agent || kind == .gitChanges) && id == activePaneNodeID
-            if kind != .text, camera.scale >= CanvasStyle.textDetailScale, icons == nil {
+            if kind.isResource, camera.scale >= CanvasStyle.textDetailScale, icons == nil {
                 icons = resourceIcons(contentsScale: contentsScale)
             }
             let iconKey = IconCacheKey(kind: kind, isActivePane: isActivePaneNode)
             let tileColor =
-                kind != .text && camera.scale >= CanvasStyle.textDetailScale
+                kind.isResource && camera.scale >= CanvasStyle.textDetailScale
                 ? CanvasStyle.resourceIconPalette(for: kind, isActivePane: isActivePaneNode).tile.cgColor : nil
             topic.configure(
                 node: node, depth: placement.depth, descendantCount: placement.descendantCount,
@@ -678,7 +716,7 @@ final class MapRenderer {
                 agentSummary: agentSummaries[id]
             )
             topic.configureBackground(
-                showsCard: !isEditingTitle || kind != .text, depth: placement.depth, isResource: kind != .text,
+                showsCard: !isEditingTitle || kind.isResource, depth: placement.depth, kind: kind,
                 isHovered: isHovered, isActiveAgent: isActivePaneNode,
                 editDeadline: agentEditedTopics[id], now: now)
         }

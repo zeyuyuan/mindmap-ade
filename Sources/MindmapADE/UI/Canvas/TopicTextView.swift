@@ -1,6 +1,6 @@
 import AppKit
 
-final class TopicTextView: NSTextView {
+final class TopicTextView: CommandTextView {
     struct ContentLayout {
         let height: CGFloat
         let lineCount: Int

@@ -22,7 +22,8 @@ extension MindMapBoard {
         while let (id, depth) = stack.popLast(), let node = nodes[id] {
             // Keep the external text representation bounded even for very deep trees.
             let indent = String(repeating: "\t", count: min(depth, 64))
-            lines.append(indent + node.title.replacingOccurrences(of: "\n", with: "\n" + indent))
+            let title = node.content.kind == .note ? node.editableDocument.markdown : node.title
+            lines.append(indent + title.replacingOccurrences(of: "\n", with: "\n" + indent))
             stack.append(contentsOf: node.children.reversed().map { ($0, depth + 1) })
         }
         return lines.joined(separator: "\n")
@@ -37,10 +38,17 @@ extension MindMapBoard {
             throw BranchPasteError.missingCopiedWorktree
         }
         let ids = Dictionary(uniqueKeysWithValues: forest.nodes.keys.map { ($0, UUID()) })
+        var tagReplacements: [NodeTag: NodeTag] = [:]
+        for tag in forest.customTags {
+            if let existing = self.tag(named: tag.name), existing != tag { tagReplacements[tag] = existing }
+        }
         var changes = forest.nodes.values.map { original in
             var node = original
             node.id = ids[original.id]!
             node.children = original.children.map { ids[$0]! }
+            if !tagReplacements.isEmpty {
+                node.markers.tags = node.markers.tags.map { tagReplacements[$0] ?? $0 }
+            }
             switch node.content {
             case .agent(var agent):
                 agent.sourceTextID = agent.sourceTextID.flatMap { ids[$0] }
@@ -66,7 +74,7 @@ extension MindMapBoard {
                     topic.baseCommit = worktree.creationCommit
                 }
                 node.content = .gitChanges(topic)
-            case .text, .project: break
+            case .text, .note, .project: break
             }
             return NodeReplacement(id: node.id, node: node)
         }
@@ -74,13 +82,19 @@ extension MindMapBoard {
         var rootsAfterPaste: [RootPlacement]?
         if let parent {
             guard var owner = nodes[parent] else { throw BoardValidationError.invalidStructure }
-            owner.children.append(contentsOf: copiedRoots)
-            owner.isCollapsed = false
-            changes.append(NodeReplacement(id: parent, node: owner))
-        } else {
+            guard owner.content.kind != .note else { throw BranchPasteError.incompatibleLocation }
+            let branches = forest.roots.filter { forest.nodes[$0.id]?.content.kind != .note }
+            if !branches.isEmpty {
+                owner.children.append(contentsOf: branches.map { ids[$0.id]! })
+                owner.isCollapsed = false
+                changes.append(NodeReplacement(id: parent, node: owner))
+            }
+        }
+        let loose = parent == nil ? forest.roots : forest.roots.filter { forest.nodes[$0.id]?.content.kind == .note }
+        if !loose.isEmpty {
             rootsAfterPaste =
                 roots
-                + forest.roots.map {
+                + loose.map {
                     RootPlacement(id: ids[$0.id]!, position: rootPositions[$0.id] ?? $0.position)
                 }
         }

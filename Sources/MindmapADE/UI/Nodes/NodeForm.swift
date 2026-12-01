@@ -140,7 +140,7 @@ final class NodeFormModel {
             case .agent(let agent):
                 try await workspace.launchAgent(agent, at: address)
                 showTerminal()
-            case .text, .branch, .gitChanges:
+            case .text, .note, .branch, .gitChanges:
                 return
             }
             close()
@@ -187,6 +187,7 @@ extension NodeKind {
     var symbol: String {
         switch self {
         case .text: "text.alignleft"
+        case .note: "note.text"
         case .project: "folder"
         case .worktree: "arrow.triangle.branch"
         case .agent: "terminal"
@@ -282,7 +283,7 @@ struct NodeForm: View {
                     }
                 case .agent:
                     agentFields
-                case .text, .branch, .gitChanges:
+                case .text, .note, .branch, .gitChanges:
                     EmptyView()
                 }
             }
@@ -332,7 +333,7 @@ struct NodeForm: View {
         case .project: "Save Project"
         case .worktree: "Link Worktree"
         case .agent: "Start"
-        case .text, .branch, .gitChanges: "Save"
+        case .text, .note, .branch, .gitChanges: "Save"
         }
     }
 
@@ -345,7 +346,7 @@ struct NodeForm: View {
             model.context.problem == nil && model.context.project?.gitCommonDirectory != nil
                 && (model.context.worktree != nil || model.selectionIsComplete(model.worktreeChoice))
                 && cliAvailability[model.agent.cli] == true
-        case .text, .branch, .gitChanges: false
+        case .text, .note, .branch, .gitChanges: false
         }
     }
 

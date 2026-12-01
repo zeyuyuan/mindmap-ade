@@ -59,7 +59,10 @@ extension MindMapBoard {
     }
 
     func permitsResource(_ content: NodeContent, under parent: UUID?) -> Bool {
+        if let parent, nodes[parent]?.content.kind == .note { return false }
         switch content {
+        case .note:
+            return parent == nil
         case .project:
             let path = resourceAncestors(of: parent)
             return path.projectCount == 0 && !path.hasSource
@@ -84,7 +87,7 @@ extension MindMapBoard {
     }
 
     public func canInsertResourceParent(_ content: NodeContent, above child: UUID) -> Bool {
-        guard nodes[child] != nil else { return false }
+        guard let node = nodes[child], node.content.kind != .note else { return false }
         switch content {
         case .project(let project):
             guard permitsResource(content, under: parents[child]) else { return false }
@@ -96,7 +99,7 @@ extension MindMapBoard {
             let resources = branchResources(in: child)
             return !resources.hasProject && !resources.hasWorktree && resources.agentWorktreeID == nil
                 && !resources.requiresGitChangesWorktree
-        case .branch, .gitChanges:
+        case .note, .branch, .gitChanges:
             return false
         case .text, .agent:
             return true
@@ -211,7 +214,7 @@ extension MindMapBoard {
                 {
                     result.gitChangesWorktreeID = owner
                 }
-            case .text, .branch, .gitChanges:
+            case .text, .note, .branch, .gitChanges:
                 break
             }
             for child in node.children { pending.append((child, hasProject, hasWorktree)) }
@@ -234,7 +237,7 @@ extension MindMapBoard {
                 result.projectCount += 1
             case .worktree:
                 result.hasSource = true
-            case .text, .agent, .branch, .gitChanges:
+            case .text, .note, .agent, .branch, .gitChanges:
                 break
             }
             current = parents[id]

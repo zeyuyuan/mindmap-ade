@@ -12,7 +12,11 @@ public struct DeletedBoardRecord: Codable, Sendable {
 
 public struct WorkspaceArchive: Codable, Sendable {
     private static let worktreeArchiveVersion = 9
-    public static let currentVersion = 10
+    private static let deletedBoardsArchiveVersion = 10
+    private static let stickyNotesArchiveVersion = 11
+    private static let documentArchiveVersion = 12
+    private static let markerArchiveVersion = 13
+    public static let currentVersion = 14
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, boards, deletedBoards, cameras, selectedBoardID, agentRuns, selections, agentPane, rightPane
@@ -43,7 +47,7 @@ public struct WorkspaceArchive: Codable, Sendable {
         agentRuns: [AgentRun] = [], selections: [UUID: Set<UUID>] = [:], agentPane: AgentPaneState? = nil,
         rightPane: RightPaneState? = nil, deletedBoards: [DeletedBoardRecord] = []
     ) {
-        schemaVersion = deletedBoards.isEmpty ? Self.worktreeArchiveVersion : Self.currentVersion
+        schemaVersion = Self.version(for: boards, deleted: deletedBoards)
         self.boards = boards
         self.deletedBoards = deletedBoards.isEmpty ? nil : deletedBoards
         self.cameras = cameras
@@ -114,8 +118,31 @@ public struct WorkspaceArchive: Codable, Sendable {
                     kind: pane.kind, widthShare: pane.widthShare)
             }
         }
-        migrated.schemaVersion = deleted.isEmpty ? Self.worktreeArchiveVersion : Self.currentVersion
+        migrated.schemaVersion = Self.version(for: migrated.boards, deleted: deleted)
         return migrated
+    }
+
+    private static func version(for boards: [MindMapBoard], deleted: [DeletedBoardRecord]) -> Int {
+        if boards.contains(where: { $0.multiIconNodeCount > 0 })
+            || deleted.contains(where: { $0.board.multiIconNodeCount > 0 })
+        {
+            return currentVersion
+        }
+        if boards.contains(where: { $0.markedNodeCount > 0 || !$0.customTags.isEmpty })
+            || deleted.contains(where: { $0.board.markedNodeCount > 0 || !$0.board.customTags.isEmpty })
+        {
+            return markerArchiveVersion
+        }
+        if boards.contains(where: { $0.documentCount > 0 }) || deleted.contains(where: { $0.board.documentCount > 0 }) {
+            return documentArchiveVersion
+        }
+        func containsNote(_ board: MindMapBoard) -> Bool {
+            board.roots.contains { board.nodes[$0.id]?.content.kind == .note }
+        }
+        if boards.contains(where: containsNote) || deleted.contains(where: { containsNote($0.board) }) {
+            return stickyNotesArchiveVersion
+        }
+        return deleted.isEmpty ? worktreeArchiveVersion : deletedBoardsArchiveVersion
     }
 }
 
@@ -235,7 +262,7 @@ extension MindMapBoard {
             switch node.content {
             case .agent: return true
             case .project, .worktree: continue
-            case .text, .branch, .gitChanges: pending.append(contentsOf: node.children)
+            case .text, .note, .branch, .gitChanges: pending.append(contentsOf: node.children)
             }
         }
         return false
@@ -275,7 +302,7 @@ extension MindMapBoard {
                     agent.worktreeChoice.base = reference
                     node.content = .agent(agent)
                 }
-            case .text, .gitChanges:
+            case .text, .note, .gitChanges:
                 break
             }
             pending.append(contentsOf: original.children.map { ($0, childReference) })

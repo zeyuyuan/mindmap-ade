@@ -600,6 +600,106 @@ struct AgentWorkspaceTests {
         }
         #expect(session.board.context(above: agent.id).worktree?.directory == location.directory)
         #expect(await disk.snapshot().boards[0].nodes.count == 8)
+        let noteResult = try toolResult(
+            await call(
+                "create_node",
+                [
+                    "kind": "note", "text": "# Release reminder", "operationId": "add-note",
+                ]))
+        let noteID = try #require((noteResult["nodeId"] as? String).flatMap(UUID.init(uuidString:)))
+        #expect(session.board.roots.contains { $0.id == noteID })
+        let originalRevision = session.revision
+        let rejectedNote = try await call(
+            "create_node",
+            [
+                "kind": "note", "text": "Another note", "operationId": "bad-note-markers",
+                "markers": ["tags": ["Bug"]],
+            ])
+        #expect((rejectedNote["result"] as? [String: Any])?["isError"] as? Bool == true)
+        let rejectedPatch = try await call(
+            "update_node",
+            [
+                "nodeId": noteID.uuidString, "operationId": "bad-note-update", "expectedRevision": originalRevision,
+                "text": "Replacement", "markers": ["priority": "P0", "icons": ["star"]],
+            ])
+        #expect((rejectedPatch["result"] as? [String: Any])?["isError"] as? Bool == true)
+        #expect(session.revision == originalRevision)
+        let note = try toolResult(await call("get_node", ["nodeId": noteID.uuidString, "field": "text"]))
+        #expect(note["text"] as? String == "# Release reminder" && note["markers"] == nil)
+        _ = try toolResult(
+            await call(
+                "update_node",
+                [
+                    "nodeId": noteID.uuidString, "operationId": "edit-note-text", "expectedRevision": originalRevision,
+                    "text": "- [ ] Review /p1",
+                ]))
+        #expect(session.board.nodes[noteID]?.editableDocument.markdown == "- [ ] Review /p1")
+        let newTopic = try toolResult(
+            await call(
+                "create_node",
+                [
+                    "kind": "text", "text": "Release plan markers", "operationId": "add-marked-topic",
+                    "markers": ["priority": "P0", "icon": "star", "tags": ["缺陷", "Bug"]],
+                ]))
+        let topicID = try #require((newTopic["nodeId"] as? String).flatMap(UUID.init(uuidString:)))
+        let topicFields = try toolResult(await call("get_node", ["nodeId": topicID.uuidString, "field": "text"]))
+        #expect(topicFields["text"] as? String == "Release plan markers")
+        let initialMarkers = try #require(topicFields["markers"] as? [String: Any])
+        #expect(initialMarkers["tags"] as? [String] == ["bug"])
+        #expect(initialMarkers["priority"] as? String == "P0")
+        #expect(initialMarkers["icons"] as? [String] == ["star"])
+        let markerPatch: [String: Any] = [
+            "nodeId": topicID.uuidString, "operationId": "mark-release", "expectedRevision": session.revision,
+            "markers": ["priority": "P2", "tags": ["Release team"], "icons": ["star", "tools", "star"]],
+        ]
+        _ = try toolResult(await call("update_node", markerPatch))
+        let markerRevision = session.revision
+        _ = try toolResult(await call("update_node", markerPatch))
+        #expect(session.revision == markerRevision)
+        let markedTopic = try toolResult(await call("get_node", ["nodeId": topicID.uuidString]))
+        let markers = try #require(markedTopic["markers"] as? [String: Any])
+        #expect(markers["priority"] as? String == "P2" && markers["icon"] as? String == "star")
+        #expect(markers["icons"] as? [String] == ["star", "tools"])
+        #expect(markers["tags"] as? [String] == ["Release team"])
+        #expect(markedTopic["text"] as? String == "Release plan markers")
+        for query in ["tag:release team", "icon:tools"] {
+            let matches = try toolResult(await call("search_nodes", ["query": query]))
+            #expect((matches["nodes"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == [topicID.uuidString])
+        }
+        let rejected = try await call(
+            "update_node",
+            [
+                "nodeId": agent.id.uuidString, "operationId": "bad-resource-icon", "expectedRevision": markerRevision,
+                "markers": ["priority": "P1", "icons": ["star", "pin"]],
+            ])
+        #expect((rejected["result"] as? [String: Any])?["isError"] as? Bool == true)
+        let conflicting = try await call(
+            "update_node",
+            [
+                "nodeId": topicID.uuidString, "operationId": "conflict", "expectedRevision": markerRevision,
+                "markers": ["icon": "pin", "icons": ["star", "pin"]],
+            ])
+        #expect((conflicting["result"] as? [String: Any])?["isError"] as? Bool == true)
+        #expect(session.revision == markerRevision)
+        _ = try toolResult(
+            await call(
+                "update_node",
+                [
+                    "nodeId": topicID.uuidString, "operationId": "clear-icons", "expectedRevision": markerRevision,
+                    "markers": ["icons": [String]()],
+                ]))
+        #expect(session.board.nodes[topicID]?.markers.icons == [])
+        session.undo()
+        #expect(session.board.nodes[topicID]?.markers.icons == [.star, .tools])
+        session.undo()
+        #expect(session.board.nodes[topicID]?.markers.priority == .p0)
+        #expect(session.board.nodes[topicID]?.markers.icons == [.star])
+        let nestedNote = try await call(
+            "create_node",
+            [
+                "kind": "note", "parentId": agent.id.uuidString, "text": "Nested", "operationId": "nest-note",
+            ])
+        #expect((nestedNote["result"] as? [String: Any])?["isError"] as? Bool == true)
         try await workspace.interruptAllAgents()
         let ended = try await request(connection, token: token, method: "tools/list")
         #expect(ended["error"] != nil)

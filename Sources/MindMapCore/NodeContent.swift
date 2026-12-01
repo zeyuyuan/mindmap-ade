@@ -1,11 +1,15 @@
 import Foundation
 
 public enum NodeKind: String, CaseIterable, Codable, Sendable {
-    case text, project, worktree, agent, gitChanges
+    case text, note, project, worktree, agent, gitChanges
+
+    public var isResource: Bool { self != .text && self != .note }
+    public var supportsMarkers: Bool { self != .note }
 
     public var title: String {
         switch self {
         case .text: "Text"
+        case .note: "Sticky Note"
         case .project: "Project"
         case .worktree: "Worktree"
         case .agent: "Agent"
@@ -206,6 +210,7 @@ public struct GitChangesTopic: Codable, Equatable, Sendable {
 
 public enum NodeContent: Codable, Equatable, Sendable {
     case text
+    case note
     case project(ProjectTopic)
     case branch(LegacyBranchTopic)
     case worktree(WorktreeTopic)
@@ -215,6 +220,7 @@ public enum NodeContent: Codable, Equatable, Sendable {
     public var kind: NodeKind {
         switch self {
         case .text, .branch: .text
+        case .note: .note
         case .project: .project
         case .worktree: .worktree
         case .agent: .agent
@@ -224,7 +230,7 @@ public enum NodeContent: Codable, Equatable, Sendable {
 
     public var isDraft: Bool {
         switch self {
-        case .text, .branch, .gitChanges: false
+        case .text, .note, .branch, .gitChanges: false
         case .project(let project): project.location == nil
         case .worktree(let worktree): worktree.location == nil
         case .agent(let agent): !agent.isConfigured
@@ -234,6 +240,7 @@ public enum NodeContent: Codable, Equatable, Sendable {
     public static func draft(_ kind: NodeKind) -> NodeContent {
         switch kind {
         case .text: .text
+        case .note: .note
         case .project: .project(ProjectTopic())
         case .worktree: .worktree(WorktreeTopic())
         case .agent: .agent(AgentTopic())
@@ -294,7 +301,7 @@ extension MindMapBoard {
                     result.problem = .unfinishedProject
                 }
                 return result
-            case .text, .agent, .branch, .worktree, .gitChanges:
+            case .text, .note, .agent, .branch, .worktree, .gitChanges:
                 break
             }
             ancestor = parents[id]

@@ -1,4 +1,5 @@
 import AppKit
+import BlockDocuments
 import MindMapCore
 import SwiftUI
 
@@ -39,6 +40,7 @@ final class NativeNodeHostView: NSView {
 
 private final class TopicEditorBackdrop: NSView {
     var acceptsInput = true
+    override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         acceptsInput ? super.hitTest(point) : nil
@@ -75,13 +77,17 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     private var hoveredDisclosureID: UUID?
     private var edit: InlineEdit?
     private var editingID: UUID? { edit?.id }
-    private var editor: TopicTextView? { edit?.topic?.view }
+    private var editor: NSTextView? {
+        if let note = edit?.note { return note.textView }
+        return edit?.topic?.view
+    }
     private var worktreeNameField: NSTextField? { edit?.worktreeField }
     private var pendingWorktreeCreations = Set<NodeAddress>()
     private var editingTextView: NSTextView? {
         editor ?? (worktreeNameField?.currentEditor() as? NSTextView)
     }
     private var nodePopover: NSPopover?
+    private var markerPanel: MarkerPanel?
     private weak var nodeFormModel: NodeFormModel?
     private var formAddress: NodeAddress?
     private var formLease: UUID?
@@ -128,6 +134,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     private struct InlineEdit {
         enum Input {
             case topic(TopicEditor)
+            case note(StickyNoteEditor)
             case worktree(NSTextField)
         }
 
@@ -137,9 +144,15 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let originalText: String
         let input: Input
         var draft: DraftGeometry?
+        var draftMarkers: NodeMarkers?
 
         var topic: TopicEditor? {
             if case .topic(let editor) = input { return editor }
+            return nil
+        }
+
+        var note: StickyNoteEditor? {
+            if case .note(let note) = input { return note }
             return nil
         }
 
@@ -154,14 +167,15 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let scroll: NSScrollView
         let backdrop: TopicEditorBackdrop
         let provisionalFrame: CGRect
-        var draftSize: CGSize
+        let markerDecoration = MarkerDecoration()
+        var titleSize: CGSize
 
         init(view: TopicTextView, scroll: NSScrollView, backdrop: TopicEditorBackdrop, frame: CGRect) {
             self.view = view
             self.scroll = scroll
             self.backdrop = backdrop
             provisionalFrame = frame
-            draftSize = frame.size
+            titleSize = frame.size
         }
     }
 
@@ -417,8 +431,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = CanvasStyle.canvasBackgroundColor.cgColor
             if let topic = edit?.topic {
-                topic.view.backgroundColor = CanvasStyle.cardBackgroundColor
-                topic.backdrop.layer?.backgroundColor = CanvasStyle.cardBackgroundColor.cgColor
+                topic.backdrop.layer?.backgroundColor = topic.view.backgroundColor.cgColor
                 topic.backdrop.layer?.borderColor = NSColor.controlAccentColor.cgColor
             }
             render()
@@ -476,6 +489,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             }
         }
         updateAccessibility()
+        markerPanel?.reposition()
     }
 
     func updatePresentation(
@@ -555,6 +569,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         }
         actions.zoomLabel = CanvasStyle.zoomLabel(for: camera.scale)
         actions.canEdit = selected.count == 1 && !session.isReadOnly
+        actions.selectionContainsNote = selectionContainsNote
         actions.canAddProject = canAddProject
         actions.canAddWorktree = canAddWorktree
         actions.canLinkWorktree = canLinkWorktree
@@ -576,7 +591,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             node?.children.isEmpty == false
             && (!session.isReadOnly || selected.contains(where: expandedAncestors.contains))
         actions.isBranchFocused = branchFocus != nil
-        actions.canFocusBranch = branchFocus != nil || (node.flatMap { mapLayout.nodes[$0.id] } != nil)
+        actions.canFocusBranch =
+            branchFocus != nil || (node?.content.kind != .note && node.flatMap { mapLayout.nodes[$0.id] } != nil)
         actions.canDeriveAgent =
             !session.isReadOnly && node?.content.kind == .text
             && !(editor?.string ?? node?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -639,8 +655,24 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         return CGPoint(x: x ?? center.x, y: max(center.y, placementLayout.bounds.maxY + MapMetrics.rootGap))
     }
 
-    private func stackedRootPositions(_ ids: [UUID], in layout: MapLayout) -> [UUID: CGPoint] {
-        var next = nextRootPosition()
+    private var selectionContainsNote: Bool {
+        selected.contains { session.board.nodes[$0]?.content.kind == .note }
+    }
+
+    private func nextNotePosition() -> CGPoint {
+        if selected.count == 1, let id = selected.first, session.board.nodes[id]?.content.kind == .note,
+            let frame = placementLayout.nodes[id]?.frame, viewRect(frame).intersects(bounds)
+        {
+            return frame.offsetBy(dx: CanvasStyle.noteCascadeOffset, dy: CanvasStyle.noteCascadeOffset).origin
+        }
+        let center = camera.worldPoint(CGPoint(x: bounds.midX, y: bounds.midY))
+        return CGPoint(x: center.x - MapMetrics.noteSize.width / 2, y: center.y - MapMetrics.noteSize.height / 2)
+    }
+
+    private func stackedRootPositions(_ ids: [UUID], in layout: MapLayout, startingAt point: CGPoint? = nil) -> [UUID:
+        CGPoint]
+    {
+        var next = point ?? nextRootPosition()
         var positions: [UUID: CGPoint] = [:]
         for id in ids {
             guard let node = layout.nodes[id] else { continue }
@@ -661,6 +693,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             insertRoot()
             return
         }
+        guard session.board.nodes[current]?.content.kind != .note else { return }
         let parent = asChild ? current : session.board.parents[current]
         let old = mapLayout.nodes[current]
         let position: CGPoint
@@ -685,22 +718,22 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         beginEditing(result.id, provisionalFrame: frame)
     }
 
-    func insertRoot(at point: CGPoint? = nil) {
+    func insertRoot(at point: CGPoint? = nil, asNote: Bool = false) {
         finishEditing()
         guard !session.isReadOnly else { return }
-        let position = point ?? nextRootPosition()
-        guard let result = session.board.inserting(parent: nil, position: position) else { return }
-        guard session.apply(result.edit, named: "Add Root") else {
+        let position = point ?? (asNote ? nextNotePosition() : nextRootPosition())
+        let node = MapNode(content: asNote ? .note : .text)
+        guard let result = session.board.inserting(node, parent: nil, position: position) else { return }
+        guard session.apply(result.edit, named: asNote ? "Add Sticky Note" : "Add Root") else {
             changed()
             return
         }
         selected = [result.id]
         changed()
-        beginEditing(
-            result.id,
-            provisionalFrame: CGRect(
-                origin: position, size: CGSize(width: MapMetrics.minimumNodeWidth, height: MapMetrics.minimumNodeHeight)
-            ))
+        let size =
+            asNote
+            ? MapMetrics.noteSize : CGSize(width: MapMetrics.minimumNodeWidth, height: MapMetrics.minimumNodeHeight)
+        beginEditing(result.id, provisionalFrame: CGRect(origin: position, size: size))
     }
 
     func deleteSelection() {
@@ -778,7 +811,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     private func openNode(_ id: UUID) {
         guard let node = session.board.nodes[id] else { return }
         let address = NodeAddress(boardID: session.id, nodeID: id)
-        if node.content.kind == .text {
+        if !node.content.kind.isResource {
             beginEditing(id)
         } else if node.content.kind == .gitChanges {
             actions?.showGitChanges(at: address)
@@ -792,7 +825,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     func configureNode(_ id: UUID) {
         finishEditing()
         guard let workspace, !session.isReadOnly,
-            let node = session.board.nodes[id], node.content.kind != .text
+            let node = session.board.nodes[id], node.content.kind.isResource
         else { return }
         let address = NodeAddress(boardID: session.id, nodeID: id)
         if node.content.kind == .gitChanges {
@@ -857,6 +890,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     }
 
     private func closeNodeForm() {
+        markerPanel?.close()
         let popover = nodePopover
         clearNodeForm()
         popover?.close()
@@ -877,7 +911,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     }
 
     func insertResource(_ kind: NodeKind, at point: CGPoint? = nil, source: UUID? = nil, linkWorktree: Bool = false) {
-        guard !session.isReadOnly, kind != .text, kind != .gitChanges, kind != .project || canAddProject,
+        guard !session.isReadOnly, kind.isResource, kind != .gitChanges, kind != .project || canAddProject,
             kind != .worktree || (linkWorktree ? canLinkWorktree : canAddWorktree)
         else { return }
         finishEditing()
@@ -1008,17 +1042,23 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         if event.keyCode == 36 || event.keyCode == 76, modifiers.contains(.command),
             modifiers.intersection([.option, .shift, .control]).isEmpty,
             window?.firstResponder === self || (editor != nil && window?.firstResponder === editor),
-            editor?.hasMarkedText() != true, actions?.canDeriveAgent == true
+            editor?.hasMarkedText() != true
         {
-            deriveAgent()
-            return true
+            if let edit, session.board.nodes[edit.id]?.content.kind == .note {
+                finishEditing(.submit)
+                return true
+            }
+            if actions?.canDeriveAgent == true {
+                deriveAgent()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
 
     func groupSelection() {
         finishEditing()
-        guard !session.isReadOnly, !selected.isEmpty else { return }
+        guard !session.isReadOnly, !selected.isEmpty, !selectionContainsNote else { return }
         let frame = mapLayout.orderedIDs.first(where: selected.contains).flatMap { mapLayout.nodes[$0]?.frame }
         guard let group = session.board.groupingBranches(selected) else {
             actions?.hint = "Keep projects, worktrees and Agents with their current working directories."
@@ -1042,10 +1082,12 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     private var selectedSiblings: (ids: [UUID], parent: UUID?, previous: UUID?)? {
         let board = session.board
         let ids = board.topLevelSelection(selected)
-        guard let first = ids.first else { return nil }
+        guard let first = ids.first, !selectionContainsNote else { return nil }
         let parent = board.parents[first]
         guard ids.allSatisfy({ board.parents[$0] == parent }) else { return nil }
-        let siblings = parent.flatMap { board.nodes[$0]?.children } ?? board.roots.map(\.id)
+        let siblings =
+            parent.flatMap { board.nodes[$0]?.children }
+            ?? board.roots.map(\.id).filter { board.nodes[$0]?.content.kind != .note }
         guard let index = siblings.firstIndex(of: first) else { return nil }
         return (ids, parent, index > 0 ? siblings[index - 1] : nil)
     }
@@ -1081,16 +1123,21 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     func moveSelection(by offset: Int) {
         finishEditing()
-        guard selected.count == 1, let id = selected.first, !session.isReadOnly else { return }
+        guard selected.count == 1, let id = selected.first, !session.isReadOnly, !selectionContainsNote else { return }
         let parent = session.board.parents[id]
-        let siblings = parent.flatMap { session.board.nodes[$0]?.children } ?? session.board.roots.map(\.id)
+        let siblings =
+            parent.flatMap { session.board.nodes[$0]?.children }
+            ?? session.board.roots.map(\.id).filter { session.board.nodes[$0]?.content.kind != .note }
         guard let current = siblings.firstIndex(of: id), siblings.indices.contains(current + offset) else { return }
         if parent == nil {
             var roots = session.board.roots
-            let position = roots[current].position
-            roots[current].position = roots[current + offset].position
-            roots[current + offset].position = position
-            roots.swapAt(current, current + offset)
+            guard let from = roots.firstIndex(where: { $0.id == id }),
+                let to = roots.firstIndex(where: { $0.id == siblings[current + offset] })
+            else { return }
+            let position = roots[from].position
+            roots[from].position = roots[to].position
+            roots[to].position = position
+            roots.swapAt(from, to)
             session.apply(BoardEdit(roots: roots), named: "Reorder Root")
         } else {
             session.apply(session.board.moving(id, to: parent, at: current + offset), named: "Reorder Branch")
@@ -1098,10 +1145,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         changed()
     }
 
-    private func beginEditing(_ id: UUID, provisionalFrame: CGRect? = nil) {
+    private func beginEditing(_ id: UUID, provisionalFrame: CGRect? = nil, fromPointer: Bool = false) {
         finishEditing()
         pendingFit = false
-        guard !session.isReadOnly, session.board.nodes[id]?.content.kind == .text,
+        guard !session.isReadOnly, session.board.nodes[id]?.content.kind.isResource == false,
             let frame = mapLayout.nodes[id]?.frame ?? provisionalFrame
         else {
             return
@@ -1116,8 +1163,25 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         selected = [id]
         let hasPlacement = mapLayout.nodes[id] != nil
         if hasPlacement { revealForEditing(frame) }
+        if node.content.kind == .note {
+            let note = StickyNoteEditor(document: node.editableDocument, frame: frame)
+            note.alphaValue = hasPlacement ? 1 : 0
+            note.textView.delegate = self
+            note.onToggleSize = { [weak self] in self?.toggleNoteSize() }
+            edit = InlineEdit(id: id, token: token, originalText: node.text, input: .note(note))
+            clearHover()
+            nativeHost.addSubview(note)
+            positionEditor()
+            window?.makeFirstResponder(note.textView)
+            let caret = fromPointer ? 0 : (note.textView.textStorage?.length ?? 0)
+            note.textView.setSelectedRange(NSRange(location: caret, length: 0))
+            if fromPointer { note.scroll.contentView.scroll(to: .zero) }
+            actions?.hint = "Type / for blocks · ⌘↩ to finish"
+            render()
+            updateActions()
+            return
+        }
         let depth = topicDepth(of: id)
-        let isRoot = depth == 0
         let text = TopicTextView(usingTextLayoutManager: true)
         text.isRichText = false
         text.importsGraphics = false
@@ -1127,11 +1191,11 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         text.textContainer?.widthTracksTextView = false
         text.textContainer?.lineFragmentPadding = 0
         text.textContainerInset = NSSize(width: MapMetrics.horizontalPadding, height: MapMetrics.verticalPadding)
-        text.drawsBackground = true
+        text.drawsBackground = false
         text.backgroundColor = CanvasStyle.cardBackgroundColor
         text.textColor = .labelColor
         text.insertionPointColor = .controlAccentColor
-        text.font = CanvasStyle.font(depth: depth)
+        text.font = CanvasStyle.font(depth: depth, kind: node.content.kind)
         text.string = node.text
         text.delegate = self
         text.setAccessibilityLabel("Topic text")
@@ -1145,10 +1209,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         backdrop.alphaValue = hasPlacement ? 1 : 0
         backdrop.wantsLayer = true
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            backdrop.layer?.backgroundColor = CanvasStyle.cardBackgroundColor.cgColor
+            backdrop.layer?.backgroundColor = text.backgroundColor.cgColor
             backdrop.layer?.borderColor = NSColor.controlAccentColor.cgColor
         }
-        backdrop.layer?.cornerRadius = CanvasStyle.nodeCornerRadius(root: isRoot, isResource: false)
+        backdrop.layer?.cornerRadius = CanvasStyle.nodeCornerRadius(root: depth == 0, kind: node.content.kind)
         backdrop.layer?.cornerCurve = .continuous
         backdrop.layer?.masksToBounds = true
         backdrop.addSubview(scroll)
@@ -1156,6 +1220,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         edit = InlineEdit(
             id: id, token: token, originalText: node.text,
             input: .topic(TopicEditor(view: text, scroll: scroll, backdrop: backdrop, frame: frame)))
+        connectMarkerCommands(text, id: id)
         nativeHost.addSubview(backdrop)
         updateDraftSize()
         positionEditor()
@@ -1208,15 +1273,62 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         if editingScale != camera.scale {
             camera.zoom(to: editingScale, around: camera.viewPoint(CGPoint(x: frame.midX, y: frame.midY)))
         }
-        reveal(frame)
+        var visible = frame
+        visible.size.height = min(frame.height, max(1, (bounds.height - 2 * fitPadding) / camera.scale))
+        reveal(visible)
+    }
+
+    private func connectMarkerCommands(_ view: TopicTextView, id: UUID) {
+        view.commandProvider = { [weak self, weak view] in
+            guard let self, self.edit?.id == id, let view else { return [] }
+            let markers =
+                NodePriority.allCases.map(NodeMarker.priority) + self.session.board.availableTags.map(NodeMarker.tag)
+            return markers.map { marker in
+                let aliases: [String] =
+                    switch marker {
+                    case .priority(let p): [p.rawValue]
+                    case .tag(let t): t.aliases
+                    case .icon: []
+                    }
+                return InlineTextCommand(
+                    title: marker.label, aliases: aliases,
+                    image: {
+                        MarkerArtwork.image(
+                            marker,
+                            size: CGSize(width: MarkerGeometry.pickerGlyph, height: MarkerGeometry.pickerGlyph))
+                    }, continuesReturn: true
+                ) { [weak self, weak view] range in
+                    guard let self, let view, self.edit?.id == id,
+                        var markers = self.edit?.draftMarkers ?? self.session.board.nodes[id]?.markers
+                    else { return }
+                    markers.set(marker, enabled: true)
+                    view.replaceCommand(range) { self.changeDraftMarkers(markers, id: id, in: view) }
+                }
+            }
+        }
+    }
+
+    private func changeDraftMarkers(_ markers: NodeMarkers, id: UUID, in view: CommandTextView) {
+        guard let edit, edit.id == id, let previous = edit.draftMarkers ?? session.board.nodes[id]?.markers,
+            previous != markers
+        else { return }
+        view.undoManager?.registerUndo(withTarget: self) { [weak view] owner in
+            if let view { owner.changeDraftMarkers(previous, id: id, in: view) }
+        }
+        self.edit?.draftMarkers = markers
+        if let token = edit.token { workspace?.rememberMarkers(markers, nodeID: id, boardID: session.id, token: token) }
+        updateDraftSize()
+        positionEditor()
     }
 
     private func updateDraftSize() {
-        guard let edit, let topic = edit.topic else { return }
+        guard let edit, let topic = edit.topic, let markers = edit.draftMarkers ?? session.board.nodes[edit.id]?.markers
+        else { return }
         let draft = NSAttributedString(
             string: topic.view.string, attributes: [.font: topic.view.font ?? CanvasStyle.font(root: false)])
-        let size = TextLayoutService.topicSize(for: draft)
-        topic.draftSize = size
+        let text = TextLayoutService.topicSize(for: draft)
+        let size = MarkerGeometry.size(text, markers: markers, kind: .text)
+        topic.titleSize = CGSize(width: size.width, height: text.height)
         let savedSize = savedLayout?.layout.nodes[edit.id]?.frame.size ?? topic.provisionalFrame.size
         let geometry = size == savedSize ? nil : DraftGeometry(id: edit.id, editID: edit.generation, size: size)
         if edit.draft != geometry {
@@ -1225,13 +1337,49 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         }
     }
 
+    private func toggleNoteSize() {
+        guard let note = edit?.note else { return }
+        note.expanded.toggle()
+        positionEditor()
+        window?.makeFirstResponder(note.textView)
+        note.textView.scrollRangeToVisible(note.textView.selectedRange())
+    }
+
     private func positionEditor() {
+        if let edit, let note = edit.note {
+            let placement = mapLayout.nodes[edit.id]
+            let world = placement?.frame ?? note.provisionalFrame
+            if placement != nil && note.alphaValue == 0 {
+                note.alphaValue = 1
+                revealForEditing(world)
+            }
+            if note.expanded {
+                let margin = CanvasStyle.expandedNoteMargin
+                let width = min(CanvasStyle.expandedNoteSize.width, max(1, bounds.width - 2 * margin))
+                let availableHeight = max(1, bounds.height - margin - CanvasStyle.expandedNoteBottomInset)
+                let height = min(CanvasStyle.expandedNoteSize.height, availableHeight)
+                note.frame = CGRect(
+                    x: bounds.midX - width / 2, y: margin + (availableHeight - height) / 2, width: width, height: height
+                )
+                note.bounds = CGRect(origin: .zero, size: note.frame.size)
+            } else {
+                note.frame = viewRect(world)
+                note.bounds = CGRect(origin: .zero, size: world.size)
+            }
+            note.layer?.borderWidth = CanvasStyle.selectedBorderWidth / (note.expanded ? 1 : max(camera.scale, 0.5))
+            note.layoutSubtreeIfNeeded()
+            return
+        }
         if let field = worktreeNameField, let id = editingID, let placement = mapLayout.nodes[id] {
             let scale = camera.scale
             let frame = viewRect(placement.frame)
             let padding = MapMetrics.horizontalPadding * scale
-            let titleX = frame.minX + padding + MapMetrics.resourceIconInset * scale
-            let titleHeight = frame.height - (MapMetrics.resourceDetailHeight + MapMetrics.verticalPadding * 2) * scale
+            let markers = session.board.nodes[id]?.markers ?? NodeMarkers()
+            let titleInset = MarkerGeometry.leadingInset(markers, kind: .worktree) + MapMetrics.resourceIconInset
+            let titleX = frame.minX + padding + titleInset * scale
+            let footer = MarkerGeometry.layoutTags(markers.tags, cardWidth: placement.frame.width)
+            let titleHeight =
+                frame.height - (footer + MapMetrics.resourceDetailHeight + MapMetrics.verticalPadding * 2) * scale
             let fontSize = MapMetrics.fontSize * scale
             if field.font?.pointSize != fontSize {
                 field.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
@@ -1252,17 +1400,21 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         if placement != nil, wasUnplaced { revealForEditing(worldFrame) }
         // Scale the view after laying out the text at the canvas's base font size.
         let inset = editor.textContainerInset
-        let draftSize = topic.draftSize
+        let markers = edit.draftMarkers ?? session.board.nodes[edit.id]?.markers ?? NodeMarkers()
+        let contentHeight = max(
+            1, worldFrame.height - MarkerGeometry.layoutTags(markers.tags, cardWidth: worldFrame.width))
         let availableWidth = max(bounds.width - fitPadding * 2, MapMetrics.minimumNodeWidth)
         let availableHeight = max(
             CanvasStyle.editorMinimumHeight, min(bounds.height - fitPadding * 2, CanvasStyle.editorMaximumHeight))
         var editingScale = camera.scale
         if worldFrame.width * editingScale > availableWidth {
             editingScale =
-                availableWidth / (MapMetrics.maximumTextWidth + inset.width + MapMetrics.cappedTextTrailingPadding)
+                availableWidth
+                / max(
+                    worldFrame.width, MapMetrics.maximumTextWidth + inset.width + MapMetrics.cappedTextTrailingPadding)
         }
-        if worldFrame.height * editingScale > availableHeight {
-            editingScale = availableHeight / (MapMetrics.maximumTextHeight + inset.height * 2)
+        if contentHeight * editingScale > availableHeight {
+            editingScale = availableHeight / max(contentHeight, MapMetrics.maximumTextHeight + inset.height * 2)
         }
         if editingScale < camera.scale {
             camera.zoom(to: editingScale, around: camera.viewPoint(worldFrame.origin))
@@ -1270,23 +1422,33 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             return
         }
         // Lay out at the final wrapping width, but clip to the space the tree has already assigned.
-        let textWidth = draftSize.width - inset.width - MapMetrics.textTrailingPadding(at: draftSize.height)
+        let leading = MarkerGeometry.leadingInset(markers, kind: .text)
+        let textWidth = max(
+            1,
+            topic.titleSize.width - leading - inset.width - MapMetrics.textTrailingPadding(at: topic.titleSize.height))
         let textSize = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
         if editor.textContainer?.size != textSize { editor.textContainer?.size = textSize }
         let content = editor.measureContent()
-        let needsScrolling = content.height + inset.height * 2 > worldFrame.height
+        let needsScrolling = content.height + inset.height * 2 > contentHeight
         backdrop.frame = viewRect(worldFrame)
         backdrop.bounds = CGRect(origin: .zero, size: worldFrame.size)
         backdrop.layer?.borderWidth = CanvasStyle.selectedBorderWidth / max(editingScale, 0.5)
         scroll.hasVerticalScroller = needsScrolling
-        scroll.frame = backdrop.bounds
+        scroll.frame = CGRect(
+            x: leading, y: 0, width: max(1, worldFrame.width - leading), height: contentHeight)
+        if let layer = backdrop.layer {
+            topic.markerDecoration.update(
+                in: layer, markers: markers, size: worldFrame.size, kind: .text,
+                scale: (window?.backingScaleFactor ?? 2) * max(1, ceil(editingScale)))
+        }
         scroll.tile()
         let documentWidth = max(scroll.contentSize.width, inset.width + textWidth)
         if editor.frame.width != documentWidth {
             editor.setFrameSize(CGSize(width: documentWidth, height: editor.frame.height))
         }
         if editor.positionContent(
-            using: content, in: scroll.contentSize.height, topicHeight: worldFrame.height, padding: inset.height)
+            using: content, in: scroll.contentSize.height, topicHeight: contentHeight,
+            padding: inset.height)
         {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -1294,7 +1456,11 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         if needsScrolling || documentWidth > scroll.contentSize.width {
             editor.scrollRangeToVisible(editor.selectedRange())
         }
-        if placement != nil { reveal(worldFrame) }
+        if placement != nil {
+            var visible = worldFrame
+            if worldFrame.height * editingScale > availableHeight { visible.size.height = contentHeight }
+            reveal(visible)
+        }
     }
 
     private func positionCommittedEditors() {
@@ -1325,23 +1491,41 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let field = worktreeNameField
         let textView = editor
         let backdrop = edit.topic?.backdrop
-        let text = editingTextView?.string ?? field?.stringValue ?? edit.originalText
+        let text = edit.topic?.view.string ?? field?.stringValue ?? edit.originalText
         editor?.delegate = nil
         field?.delegate = nil
         self.edit = nil
         field?.removeFromSuperview()
         if let token = edit.token { workspace?.endEditing(nodeID: id, boardID: session.id, token: token) }
         var keepsBackdrop = false
-        if commit && text != edit.originalText {
-            if field != nil, let node = session.board.nodes[id] {
-                let address = NodeAddress(boardID: session.id, nodeID: id)
-                workspace?.updateDraft(at: address, content: node.applyingInlineText(text).content)
-                if renderedLayout?.revision != session.layoutRevision { revealAfterLayout = id }
-            } else {
-                keepsBackdrop =
-                    session.apply(session.board.replacingText(id, with: text), named: "Edit Text")
-                    && renderedLayout?.revision != session.layoutRevision
+        if let model = session.board.nodes[id], field == nil {
+            var next = model
+            var action = "Edit Text"
+            if let note = edit.note {
+                action = "Edit Sticky Note"
+                let document = note.textView.document
+                if document != note.original { next = next.withDocument(document) }
+                note.removeFromSuperview()
+            } else if text != edit.originalText {
+                next.text = text
             }
+            var uses: [NodeMarker] = []
+            if let markers = edit.draftMarkers {
+                next.markers = markers
+                if let p = markers.priority, p != model.markers.priority { uses.append(.priority(p)) }
+                uses += markers.tags.filter { !model.markers.tags.contains($0) }.map(NodeMarker.tag)
+            }
+            if commit, next != model {
+                let applied = session.apply(
+                    BoardEdit(nodes: [NodeReplacement(id: id, node: next)]), named: action, usedMarkers: uses)
+                keepsBackdrop = applied && edit.topic != nil && renderedLayout?.revision != session.layoutRevision
+            }
+        } else if commit, field != nil, text != edit.originalText, let node = session.board.nodes[id] {
+            let address = NodeAddress(boardID: session.id, nodeID: id)
+            workspace?.updateDraft(at: address, content: node.applyingInlineText(text).content)
+            if renderedLayout?.revision != session.layoutRevision { revealAfterLayout = id }
+        } else {
+            edit.note?.removeFromSuperview()
         }
         if restoringFocus {
             window?.makeFirstResponder(self)
@@ -1373,6 +1557,13 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     func textDidChange(_ notification: Notification) {
         guard let source = notification.object as? NSTextView, source === editor else { return }
+        if let view = source as? DocumentTextView, let edit {
+            if let token = edit.token, !view.hasMarkedText() {
+                workspace?.rememberDocumentDraft(nodeID: edit.id, boardID: session.id, token: token) { view.document }
+            }
+            updateActions()
+            return
+        }
         updateDraftSize()
         positionEditor()
         if let edit, let token = edit.token, !source.hasMarkedText() {
@@ -1386,17 +1577,29 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     }
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard textView === editor, !textView.hasMarkedText() else { return false }
+        guard let edit, textView === editor, !textView.hasMarkedText() else { return false }
+        let isNote = session.board.nodes[edit.id]?.content.kind == .note
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty != false,
+                (textView as? CommandTextView)?.accept(enter: true) == false
+            {
+                return true
+            }
+            if isNote { return false }
             if NSApp.currentEvent?.modifierFlags.intersection([.option, .shift]).isEmpty == false { return false }
             finishEditing()
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if edit.note?.expanded == true {
+                toggleNoteSize()
+                return true
+            }
             finishEditing(.cancel)
             return true
         }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if isNote { return false }
             finishEditing()
             insertNode(asChild: true)
             return true
@@ -1460,7 +1663,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             self.pendingWorktreeCreations.remove(address)
             guard self.session.id == address.boardID, self.editingID == nil else { return }
             if let failure {
-                if refocusOnFailure, self.selected == [id], self.nodePopover == nil,
+                if refocusOnFailure, self.selected == [id], self.nodePopover == nil, self.markerPanel == nil,
                     self.session.board.nodes[id]?.worktreeCreationDraft != nil
                 {
                     self.configureNode(id)
@@ -1636,16 +1839,46 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         let world = camera.worldPoint(point)
         contextPoint = world
         let plainClick = isUnmodifiedLeftButton(event) && !isSpaceDown
-        if plainClick, let id = agentSummaryHitTest(world) {
+        let id = mapLayout.hitTest(world).flatMap { session.board.nodes[$0]?.id }
+        let hitsPaper = id.flatMap { session.board.nodes[$0]?.content.kind } == .note
+        if plainClick, !hitsPaper, let id = agentSummaryHitTest(world) {
             showAgentSummary(id)
             return
         }
-        if plainClick, let id = disclosureHitTest(world) {
+        if plainClick, !hitsPaper, let id = disclosureHitTest(world) {
             selected = [id]
             toggleCollapse()
             return
         }
-        let id = mapLayout.hitTest(world).flatMap { session.board.nodes[$0]?.id }
+        if plainClick, !hitsPaper, !session.isReadOnly, camera.scale >= CanvasStyle.textDetailScale,
+            let id, let node = session.board.nodes[id], !node.markers.isEmpty, let frame = mapLayout.nodes[id]?.frame
+        {
+            let point = CGPoint(x: world.x - frame.minX, y: world.y - frame.minY)
+            let kind = node.content.kind
+            let layout = MarkerGeometry.Layout(node.markers, size: frame.size, kind: kind)
+            if let piece = layout.pieces.first(where: { $0.rect.contains(point) }) {
+                select(id)
+                showMarkers(piece.marker.category, anchorID: id, direct: true)
+                return
+            }
+        }
+        if plainClick, hitsPaper, !session.isReadOnly, let id, let frame = mapLayout.nodes[id]?.frame,
+            world.y >= frame.minY + CanvasStyle.noteHeaderHeight
+        {
+            beginEditing(id, fromPointer: true)
+            if let note = edit?.note {
+                // Zoom-to-edit can move the card. Keep the first click on its original text position.
+                let local = CGPoint(x: world.x - frame.minX, y: world.y - frame.minY)
+                let location = note.convert(local, to: nil)
+                let input = NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: location, modifierFlags: event.modifierFlags,
+                    timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+                    eventNumber: event.eventNumber,
+                    clickCount: event.clickCount, pressure: event.pressure)
+                note.textView.mouseDown(with: input ?? event)
+            }
+            return
+        }
         if event.clickCount == 2, plainClick {
             if let id { select(id, edit: true) } else { insertRoot(at: world) }
             return
@@ -1678,6 +1911,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     override func otherMouseUp(with event: NSEvent) { mouseUp(with: event) }
 
     override func mouseDragged(with event: NSEvent) {
+        if let view = edit?.note?.textView, view.isDraggingHandle {
+            view.mouseDragged(with: event)
+            return
+        }
         guard var gesture = pointerGesture else { return }
         let point = localPoint(event)
         let start = gesture.start
@@ -1799,8 +2036,8 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         switch pointerGesture?.branch?.target {
         case .child(let id):
             return mapLayout.nodes[id].map {
-                let isResource = session.board.nodes[id]?.content.kind != .text
-                let radius = CanvasStyle.nodeCornerRadius(root: $0.depth == 0, isResource: isResource)
+                let kind = session.board.nodes[id]?.content.kind ?? .text
+                let radius = CanvasStyle.nodeCornerRadius(root: $0.depth == 0, kind: kind)
                 return .child(viewRect($0.frame), radius: radius * camera.scale)
             }
         case .sibling(let id, let after):
@@ -1826,6 +2063,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let view = edit?.note?.textView, view.isDraggingHandle {
+            view.mouseUp(with: event)
+            return
+        }
         defer {
             resetPointerGesture()
             render()
@@ -1854,26 +2095,14 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
                     CGPoint(x: placement.frame.minX + drag.offset.width, y: placement.frame.minY + drag.offset.height)
                 )
             })
-        let edit: BoardEdit?
-        switch drag.target {
-        case .child(let parent):
-            edit = session.board.movingBranches(drag.ids, to: parent)
-        case .sibling(let target, let after):
-            guard session.board.nodes[target] != nil else { return }
-            let parent = session.board.parents[target]
-            let siblings = parent.flatMap { session.board.nodes[$0]?.children } ?? session.board.roots.map(\.id)
-            let filtered = siblings.filter { !drag.ids.contains($0) }
-            let index = (filtered.firstIndex(of: target) ?? filtered.count) + (after ? 1 : 0)
-            edit = session.board.movingBranches(drag.ids, to: parent, at: index, positions: positions)
-        case .invalid(let problem):
+        if case .invalid(let problem) = drag.target {
             if let problem { actions?.hint = problem.message }
             return
-        case .root:
-            edit = session.board.movingBranches(drag.ids, to: nil, positions: positions)
-        case nil:
-            return
         }
-        if session.apply(edit, named: "Move Branch") { actions?.hint = EditorActions.defaultHint }
+        let action = drag.noteIDs == drag.ids ? "Move Sticky Note" : "Move Branch"
+        if session.apply(drag.dropEdit(in: session.board, positions: positions), named: action) {
+            actions?.hint = EditorActions.defaultHint
+        }
         changed()
     }
 
@@ -1883,9 +2112,11 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     override func mouseMoved(with event: NSEvent) {
         let point = camera.worldPoint(localPoint(event))
-        let disclosure = disclosureHitTest(point)
-        let summary = agentSummaryHitTest(point)
-        let hovered = disclosure ?? hoverNodeHitTest(point)
+        let topic = hoverNodeHitTest(point)
+        let hitsPaper = topic.flatMap { displayedBoard.nodes[$0]?.content.kind } == .note
+        let disclosure = hitsPaper ? nil : disclosureHitTest(point)
+        let summary = hitsPaper ? nil : agentSummaryHitTest(point)
+        let hovered = disclosure ?? topic
         if hoveredNodeID != hovered || hoveredDisclosureID != disclosure {
             hoveredNodeID = hovered
             hoveredDisclosureID = disclosure
@@ -2077,7 +2308,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
 
     override func insertText(_ insertString: Any) {
         guard !session.isReadOnly, selected.count == 1, let id = selected.first,
-            session.board.nodes[id]?.content.kind == .text
+            session.board.nodes[id]?.content.kind.isResource == false
         else {
             return
         }
@@ -2154,14 +2385,21 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             actions?.hint = Self.singleSelectionHint
             return
         }
-        let parent = selected.first
+        let besideNote = selectionContainsNote
+        let parent = besideNote ? nil : selected.first
         let edit: BoardEdit
         let ids: [UUID]
         if let data = pasteboard.data(forType: Self.branchPasteboardType) {
             do {
                 let forest = try JSONDecoder().decode(MindMapBoard.self, from: data).validated()
+                let notes = forest.roots.filter { forest.nodes[$0.id]?.content.kind == .note }
+                let loose = parent == nil ? forest.roots : notes
                 let positions =
-                    parent == nil ? stackedRootPositions(forest.roots.map(\.id), in: measuredLayout(forest)) : [:]
+                    loose.isEmpty
+                    ? [:]
+                    : stackedRootPositions(
+                        loose.map(\.id), in: measuredLayout(forest),
+                        startingAt: loose == notes ? nextNotePosition() : nil)
                 (edit, ids) = try session.board.pastingBranches(forest, under: parent, rootPositions: positions)
             } catch BranchPasteError.missingCopiedWorktree {
                 actions?.hint = "Copy the Worktree to include its Git Changes card."
@@ -2176,8 +2414,10 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         } else {
             guard let text = pasteboard.string(forType: .string), !text.isEmpty,
                 let result = session.board.inserting(
-                    text: text, parent: parent,
-                    position: parent == nil ? nextRootPosition() : .zero)
+                    besideNote
+                        ? MapNode(content: .note).withDocument(BlockDocument(markdown: text)) : MapNode(text: text),
+                    parent: parent,
+                    position: besideNote ? nextNotePosition() : (parent == nil ? nextRootPosition() : .zero))
             else { return }
             edit = result.edit
             ids = [result.id]
@@ -2218,7 +2458,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         case .worktree(let tree): path = tree.location?.directory
         case .agent: path = session.board.context(above: id).worktree?.directory
         case .gitChanges(let topic): path = topic.directory ?? session.board.context(above: id).worktree?.directory
-        case .text, .branch: path = nil
+        case .text, .note, .branch: path = nil
         }
         if let path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
     }
@@ -2226,7 +2466,13 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
     @objc private func addChildAction(_ sender: Any?) { insertNode(asChild: true) }
     @objc private func addSiblingAction(_ sender: Any?) { insertNode(asChild: false) }
     @objc private func addRootAction(_ sender: Any?) { insertRoot(at: contextPoint) }
+    @objc private func addNoteAction(_ sender: Any?) { insertRoot(at: contextPoint, asNote: true) }
     @objc private func editAction(_ sender: Any?) { editSelection() }
+
+    @objc private func expandNoteAction(_ sender: Any?) {
+        editSelection()
+        if edit?.note?.expanded == false { toggleNoteSize() }
+    }
     @objc private func groupAction(_ sender: Any?) { groupSelection() }
     @objc private func deleteAction(_ sender: Any?) { deleteSelection() }
     @objc private func fitContentAction(_ sender: Any?) { fitContent() }
@@ -2244,6 +2490,108 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         guard let id = selected.first, let frame = mapLayout.nodes[id]?.frame else { return }
         session.apply(session.board.moving(id, to: nil, position: frame.origin), named: "Make Root")
         changed()
+    }
+
+    private struct MarkerShortcut {
+        let marker: NodeMarker?
+        let session: BoardSession
+        let selection: Set<UUID>
+    }
+
+    @objc private func performMarkerShortcut(_ sender: NSMenuItem) {
+        guard let shortcut = sender.representedObject as? MarkerShortcut, session === shortcut.session else { return }
+        if let marker = shortcut.marker {
+            changeMarker(marker, category: marker.category, selection: shortcut.selection, toggle: true)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.session === shortcut.session, self.selected == shortcut.selection else { return }
+                self.showMarkers()
+            }
+        }
+    }
+
+    private func addMarkerShortcuts(to menu: NSMenu) {
+        let icons = selected.allSatisfy { session.board.nodes[$0]?.content.kind == .text }
+        let palette = MarkerShortcutPalette(title: "")
+        func add(_ marker: NodeMarker?, applied: NSControl.StateValue = .off) {
+            let item = NSMenuItem(title: "", action: #selector(performMarkerShortcut(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = MarkerShortcut(marker: marker, session: session, selection: selected)
+            let label = marker?.label ?? "More Markers…"
+            item.toolTip = label
+            item.setAccessibilityLabel(label)
+            if marker != nil { item.setAccessibilityValue(NSNumber(value: applied == .mixed ? 2 : applied.rawValue)) }
+            item.view = MarkerShortcutView(marker: marker, applied: applied)
+            palette.addItem(item)
+        }
+        for marker in session.markerUsage.suggestions(board: session.board, icons: icons) {
+            let hits = selected.reduce(0) { $0 + (session.board.nodes[$1]?.markers.contains(marker) == true ? 1 : 0) }
+            add(marker, applied: hits == 0 ? .off : (hits == selected.count ? .on : .mixed))
+        }
+        add(nil)
+        let item = NSMenuItem()
+        item.submenu = palette
+        menu.addItem(item)
+    }
+
+    func showMarkers(_ category: MarkerCategory = .tag, anchorID: UUID? = nil, direct: Bool = false) {
+        guard !session.isReadOnly, !selected.isEmpty, !selectionContainsNote else { return }
+        finishEditing()
+        guard let window,
+            let anchorID = anchorID ?? mapLayout.hitTest(contextPoint).flatMap({ selected.contains($0) ? $0 : nil })
+                ?? selected.first, selected.contains(anchorID), mapLayout.nodes[anchorID] != nil
+        else { return }
+        closeNodeForm()
+        let selection = selected
+        let current = session
+        let panel = MarkerPanel { [weak self] in
+            guard let self, self.session === current, let window = self.window, current.board.nodes[anchorID] != nil,
+                let placement = self.mapLayout.nodes[anchorID]
+            else { return nil }
+            let rect = self.viewRect(placement.frame).intersection(self.visibleRect)
+            guard !rect.isEmpty else { return nil }
+            return window.convertToScreen(self.convert(rect, to: nil))
+        } didClose: { [weak self] closed in
+            if self?.markerPanel === closed { self?.markerPanel = nil }
+        }
+        let picker = MarkerPicker(
+            session: current, selection: selection, category: category,
+            permitsIcons: selection.allSatisfy { current.board.nodes[$0]?.content.kind == .text }
+        ) { [weak self, weak panel] marker, type in
+            guard let self, self.session === current else { return }
+            self.changeMarker(marker, category: type, selection: selection, toggle: type != .priority)
+            if direct && type == .priority { panel?.close() }
+        }
+        markerPanel = panel
+        panel.present(picker, in: window)
+    }
+
+    private func changeMarker(_ marker: NodeMarker?, category: MarkerCategory, selection: Set<UUID>, toggle: Bool) {
+        guard !session.isReadOnly, !selection.isEmpty,
+            selection.allSatisfy({ session.board.nodes[$0]?.content.kind.supportsMarkers == true })
+        else { return }
+        let edit: BoardEdit?
+        var uses: [NodeMarker] = []
+        if let marker {
+            let enabled = !toggle || !selection.allSatisfy { session.board.nodes[$0]?.markers.contains(marker) == true }
+            edit = session.board.setting(marker, enabled: enabled, on: selection)
+            if enabled { uses = [marker] }
+        } else {
+            let changes = selection.compactMap { id -> NodeReplacement? in
+                guard var node = session.board.nodes[id] else { return nil }
+                let old = node.markers
+                if category == .priority {
+                    node.markers.priority = nil
+                } else if category == .icon {
+                    node.markers.replaceIcons(with: [])
+                }
+                return old == node.markers ? nil : NodeReplacement(id: id, node: node)
+            }
+            edit = changes.isEmpty ? nil : BoardEdit(nodes: changes)
+        }
+        if session.apply(edit, named: "Change Markers", usedMarkers: uses) {
+            changed(refreshingLayout: true)
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -2280,17 +2628,33 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
         }
 
         if node != nil {
-            add("Group Under New Topic", #selector(groupAction(_:)), symbol: "rectangle.3.group")
+            if !selectionContainsNote {
+                if !session.isReadOnly {
+                    addMarkerShortcuts(to: menu)
+                    menu.addItem(.separator())
+                }
+                add("Group Under New Topic", #selector(groupAction(_:)), symbol: "rectangle.3.group")
+            }
             if selected.count > 1 {
-                add("Copy Branches", #selector(copy(_:)), symbol: "doc.on.doc", key: "c", modifiers: .command)
+                add(
+                    selectionContainsNote ? "Copy Selection" : "Copy Branches", #selector(copy(_:)),
+                    symbol: "doc.on.doc", key: "c", modifiers: .command)
                 add("Delete", #selector(deleteAction(_:)), symbol: "trash")
                 return menu
             }
+        }
+        if node?.content.kind == .note {
+            add("Edit Sticky Note", #selector(editAction(_:)), symbol: "pencil")
+            add("Expand Sticky Note", #selector(expandNoteAction(_:)), symbol: "arrow.up.left.and.arrow.down.right")
+            add("Copy Sticky Note", #selector(copy(_:)), symbol: "doc.on.doc")
+            add("Delete", #selector(deleteAction(_:)), symbol: "trash")
+            return menu
         }
         if node == nil {
             add(
                 "Add Root", #selector(addRootAction(_:)), symbol: "plus.square", key: "r",
                 modifiers: [.command, .shift])
+            add("Add Sticky Note", #selector(addNoteAction(_:)), symbol: NodeKind.note.symbol)
         } else {
             add("Add Child", #selector(addChildAction(_:)), symbol: "arrow.turn.down.right", key: "\t")
             add("Add Sibling", #selector(addSiblingAction(_:)), symbol: "plus", key: "\r")
@@ -2431,6 +2795,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             element.setAccessibilityLabel(node.title)
             let roleDescription: String
             switch node.content.kind {
+            case .note: roleDescription = "sticky note"
             case .project: roleDescription = "project topic"
             case .gitChanges: roleDescription = "git changes topic"
             default: roleDescription = "mind map topic"
@@ -2450,7 +2815,16 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
                 }
             let agentEditStatus = agentEditedTopics[id] != nil ? "Recently changed by an Agent" : nil
             element.setAccessibilityValue(
-                [paneStatus, agentEditStatus, detail, children].compactMap { $0 }.joined(separator: ", "))
+                [
+                    paneStatus, agentEditStatus, detail,
+                    !node.content.kind.supportsMarkers || node.markers.isEmpty
+                        ? nil
+                        : ([node.markers.priority.map { NodeMarker.priority($0).label }].compactMap { $0 }
+                            + node.markers.icons.map { NodeMarker.icon($0).label } + node.markers.tags.map(\.name))
+                            .joined(separator: ", "),
+                    node.content.kind == .note ? nil : children,
+                ].compactMap { $0 }
+                    .joined(separator: ", "))
             element.setAccessibilitySelected(selected.contains(id))
             element.setAccessibilityEnabled(!session.isReadOnly)
             accessibilityNodes[id] = element
@@ -2489,6 +2863,7 @@ final class MindMapCanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, 
             return [topic]
         }
         if let field = worktreeNameField { return elements + [field] }
+        if let note = edit?.note { return elements + [note.textView] + note.subviews.compactMap { $0 as? NSButton } }
         return editor.map { elements + [$0] } ?? elements
     }
 

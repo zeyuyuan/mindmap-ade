@@ -1,4 +1,5 @@
 import AppKit
+import BlockDocuments
 import Darwin
 import MindMapCore
 import Observation
@@ -38,13 +39,18 @@ final class BoardSession: Identifiable {
         let edit: BoardEdit
         let previous: BoardEdit
         let action: String
+        let uses: [MarkerUsage.Use]
         let agentTopics: Set<UUID>
         let time = ContinuousClock.now
 
-        init(edit: BoardEdit, previous: BoardEdit, action: String, agentTopics: Set<UUID> = []) {
+        init(
+            edit: BoardEdit, previous: BoardEdit, action: String, agentTopics: Set<UUID> = [],
+            uses: [MarkerUsage.Use] = []
+        ) {
             self.edit = edit
             self.previous = previous
             self.action = action
+            self.uses = uses
             self.agentTopics = agentTopics
         }
 
@@ -55,7 +61,14 @@ final class BoardSession: Identifiable {
                 guard let target = replacement.node, let source = original.node,
                     var current = board.nodes[replacement.id]
                 else { return replacement }
-                if source.text != target.text { current.text = target.text }
+                if source.text != target.text || source.document != target.document {
+                    if let document = target.document {
+                        current = current.withDocument(document)
+                    } else {
+                        current.text = target.text
+                    }
+                }
+                if source.markers != target.markers { current.markers = target.markers }
                 if source.content != target.content { current.content = target.content }
                 if source.children != target.children { current.children = target.children }
                 if source.isCollapsed != target.isCollapsed { current.isCollapsed = target.isCollapsed }
@@ -81,6 +94,7 @@ final class BoardSession: Identifiable {
     private(set) var agentEditNotice: AgentEditNotice?
     private(set) var agentEditedTopics: [UUID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private(set) var board: MindMapBoard
+    @ObservationIgnored var markerUsage = MarkerUsage.shared
     @ObservationIgnored private var undoStack: [HistoryEntry] = []
     @ObservationIgnored private var redoStack: [HistoryEntry] = []
     @ObservationIgnored private var agentEditExpiry: Task<Void, Never>?
@@ -124,10 +138,12 @@ final class BoardSession: Identifiable {
     }
 
     @discardableResult
-    func apply(_ edit: BoardEdit?, named action: String, recordHistory: Bool = true) -> Bool {
+    func apply(_ edit: BoardEdit?, named action: String, recordHistory: Bool = true, usedMarkers: [NodeMarker] = [])
+        -> Bool
+    {
         guard let edit, let inverse = applyChange(edit) else { return false }
         if recordHistory {
-            record(HistoryEntry(edit: inverse, previous: edit, action: action))
+            record(HistoryEntry(edit: inverse, previous: edit, action: action, uses: markerUsage.record(usedMarkers)))
         }
         didChange?()
         return true
@@ -151,7 +167,8 @@ final class BoardSession: Identifiable {
         let edit = entry.replay(on: board)
         guard let inverse = applyChange(edit) else { return }
         undoStack.removeLast()
-        redoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action))
+        markerUsage.remove(entry.uses)
+        redoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action, uses: entry.uses))
         for id in entry.agentTopics { clearAgentHighlight(for: id) }
         if agentEditNotice?.undoTime == entry.time { agentEditNotice = nil }
         didChange?()
@@ -162,7 +179,8 @@ final class BoardSession: Identifiable {
         let edit = entry.replay(on: board)
         guard let inverse = applyChange(edit) else { return }
         redoStack.removeLast()
-        undoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action))
+        markerUsage.add(entry.uses)
+        undoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action, uses: entry.uses))
         didChange?()
     }
 
@@ -194,7 +212,11 @@ final class BoardSession: Identifiable {
             if !needsLayout, let before = previous.node, let after = replacement.node {
                 needsLayout =
                     before.children != after.children || before.isCollapsed != after.isCollapsed
-                    || before.content.kind != after.content.kind || before.title != after.title
+                    || before.content.kind != after.content.kind
+                    || (after.content.kind.supportsMarkers
+                        && (before.markers.tags != after.markers.tags
+                            || before.markers.leadingCount != after.markers.leadingCount))
+                    || (after.content.kind != .note && before.title != after.title)
                     || before.worktreeNameSuggestion != after.worktreeNameSuggestion
             } else if previous.node == nil || replacement.node == nil {
                 needsLayout = true
@@ -308,6 +330,9 @@ final class WorkspaceStore {
     private struct EditingSession {
         let token: UUID
         var text: String?
+        var draftMarkers: NodeMarkers?
+        var documentSnapshot: (() -> BlockDocument)?
+        var hasDraft: Bool { text != nil || documentSnapshot != nil || draftMarkers != nil }
         let commit: () -> Void
     }
 
@@ -638,7 +663,7 @@ final class WorkspaceStore {
                 } else {
                     entry = nil
                 }
-            case .text, .branch, .agent, .gitChanges:
+            case .text, .note, .branch, .agent, .gitChanges:
                 entry = nil
             }
             if let (label, directory) = entry, seen.insert(directory).inserted {
@@ -671,11 +696,28 @@ final class WorkspaceStore {
         scheduleSave()
     }
 
+    /// Materialize rich text only when the debounced save or an explicit flush needs it.
+    func rememberDocumentDraft(nodeID: UUID, boardID: UUID, token: UUID, snapshot: @escaping () -> BlockDocument) {
+        let key = EditKey(boardID: boardID, nodeID: nodeID)
+        guard !isReadOnly, var edit = editingSessions[key], edit.token == token else { return }
+        edit.documentSnapshot = snapshot
+        editingSessions[key] = edit
+        scheduleSave()
+    }
+
+    func rememberMarkers(_ markers: NodeMarkers, nodeID: UUID, boardID: UUID, token: UUID) {
+        let key = EditKey(boardID: boardID, nodeID: nodeID)
+        guard !isReadOnly, var edit = editingSessions[key], edit.token == token else { return }
+        edit.draftMarkers = markers
+        editingSessions[key] = edit
+        scheduleSave()
+    }
+
     func endEditing(nodeID: UUID, boardID: UUID, token: UUID) {
         let key = EditKey(boardID: boardID, nodeID: nodeID)
         guard let edit = editingSessions[key], edit.token == token else { return }
         editingSessions.removeValue(forKey: key)
-        if edit.text != nil { scheduleSave() }
+        if edit.hasDraft { scheduleSave() }
     }
 
     func isEditing(_ address: NodeAddress) -> Bool {
@@ -683,7 +725,7 @@ final class WorkspaceStore {
     }
 
     func hasUnsavedTopicEdit(in boardID: UUID) -> Bool {
-        editingSessions.contains { $0.key.boardID == boardID && $0.value.text != nil }
+        editingSessions.contains { $0.key.boardID == boardID && $0.value.hasDraft }
     }
 
     func commitEdits(in boardID: UUID? = nil) {
@@ -711,12 +753,17 @@ final class WorkspaceStore {
 
     private func archive() -> WorkspaceArchive {
         let snapshots = boards.map { session in
-            let pending = editingSessions.filter { $0.key.boardID == session.id && $0.value.text != nil }
+            let pending = editingSessions.filter { $0.key.boardID == session.id && $0.value.hasDraft }
             guard !pending.isEmpty else { return session.board }
             var board = session.board
             let replacements = pending.compactMap { key, edit -> NodeReplacement? in
-                guard let node = board.nodes[key.nodeID], let text = edit.text else { return nil }
-                return NodeReplacement(id: key.nodeID, node: node.applyingInlineText(text))
+                guard var node = board.nodes[key.nodeID] else { return nil }
+                if let markers = edit.draftMarkers { node.markers = markers }
+                if let snapshot = edit.documentSnapshot {
+                    return NodeReplacement(id: key.nodeID, node: node.withDocument(snapshot()))
+                }
+                if let text = edit.text { node = node.applyingInlineText(text) }
+                return NodeReplacement(id: key.nodeID, node: node)
             }
             board.apply(BoardEdit(nodes: replacements))
             return board
@@ -782,7 +829,7 @@ extension MapNode {
 
     func applyingInlineText(_ text: String) -> MapNode {
         var node = self
-        if content.kind == .text {
+        if !content.kind.isResource {
             node.text = text
         } else if var draft = worktreeCreationDraft, draft.choice.branch != text {
             draft.choice.branch = text

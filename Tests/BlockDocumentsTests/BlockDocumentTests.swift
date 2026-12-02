@@ -28,3 +28,21 @@ import Testing
     ])
     #expect(BlockDocument(markdown: doc.markdown) == doc)
 }
+
+@Test func nativeStyleSelectionsSurviveMarkdownInterchange() {
+    let documents: [BlockDocument] = [
+        .init(blocks: [.init(runs: [.init("foo"), .init("bar", marks: .italic), .init("baz")])]),
+        .init(blocks: [.init(runs: [.init("ab "), .init("one two ", marks: .bold), .init("end")])]),
+        .init(blocks: [.init(runs: [.init("前"), .init("，", marks: [.bold, .italic]), .init("后")])]),
+        .init(blocks: [.init(runs: [.init("a"), .init(" ", marks: .italic), .init("b")])]),
+        .init(blocks: [.init(runs: [.init(" padded ", marks: .code)])]),
+        .init(blocks: [
+            .init(runs: [.init("line one\nline two", marks: [.italic, .code], link: "https://example.com/a(b)")])
+        ]),
+        .init(blocks: [.init(runs: [.init("(item)", marks: .code, link: "https://example.com")])]),
+        .init(blocks: [.init(runs: [.init("https://example.com"), .init("!", marks: .bold)])]),
+        .init(plainText: "line with two spaces  \nsecond &amp; <https://example.com> and _literal"),
+    ]
+    for doc in documents { #expect(BlockDocument(markdown: doc.markdown) == doc) }
+    #expect(documents[0].markdown == "foo*bar*baz")
+}

@@ -45,6 +45,35 @@ enum CanvasStyle {
     static let edgeWidth: CGFloat = 1.4
     static let rootEdgeWidth: CGFloat = 2
     static let highlightedEdgeWidth: CGFloat = 2
+    static let boundarySidePadding: CGFloat = 12
+    static let boundaryTopPadding: CGFloat = 8
+    static let boundaryBottomPadding: CGFloat = 4
+    static let boundaryNestingGap: CGFloat = 4
+    static let boundaryRadius: CGFloat = 12
+    static let boundaryTitleInset: CGFloat = 16
+    static let boundaryTitleGap: CGFloat = 4
+    static let boundaryTitleMaxWidth: CGFloat = 220
+    static let boundaryTitleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    static let boundaryColor = dynamicColor(
+        light: NSColor(srgbRed: 0.52, green: 0.49, blue: 0.65, alpha: 1),
+        dark: NSColor(srgbRed: 0.59, green: 0.57, blue: 0.70, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 0.33, green: 0.30, blue: 0.46, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.79, green: 0.77, blue: 0.90, alpha: 1))
+    static let relationshipWidth: CGFloat = 1.5
+    static let relationshipDash: [NSNumber] = [4, 4]
+    static let relationshipArrowSize: CGFloat = 8
+    static let relationshipHitRadius: CGFloat = 6
+    static let relationshipHandleDiameter: CGFloat = 8
+    static let relationshipLabelGap: CGFloat = 8
+    static let relationshipLabelHeight: CGFloat = 20
+    static let relationshipLabelMaxWidth: CGFloat = 176
+    static let annotationEditorWidth: CGFloat = 176
+    static let relationshipLabelFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    static let relationshipColor = dynamicColor(
+        light: NSColor(srgbRed: 0.14, green: 0.44, blue: 0.49, alpha: 1),
+        dark: NSColor(srgbRed: 0.48, green: 0.78, blue: 0.81, alpha: 1),
+        highContrastLight: NSColor(srgbRed: 0.06, green: 0.31, blue: 0.35, alpha: 1),
+        highContrastDark: NSColor(srgbRed: 0.69, green: 0.92, blue: 0.94, alpha: 1))
     static let viewportOverscan: CGFloat = 160
     static let fitPadding: CGFloat = 64
     static let minimumFitPadding: CGFloat = 16
@@ -55,6 +84,7 @@ enum CanvasStyle {
     static let dropOutlinePadding: CGFloat = 4
     static let dropOutlineWidth: CGFloat = 2
     static let draggedTopicOpacity: Float = 0.72
+    static let cutTopicOpacity: Float = 0.5
     static let unfocusedBranchOpacity: Float = 0.24
     static let dragPanEdge: CGFloat = 36
     static let dragPanSpeed: CGFloat = 680
@@ -260,7 +290,7 @@ enum CanvasStyle {
         }
     }
 
-    static func disclosureFrame(for topic: CGRect, hiddenCount: Int = 0) -> CGRect {
+    static func disclosureFrame(for topic: CGRect, hiddenCount: Int = 0, side: BranchSide = .right) -> CGRect {
         let width =
             hiddenCount > 0
             ? min(
@@ -270,19 +300,23 @@ enum CanvasStyle {
                     ceil(CGFloat(String(hiddenCount).count) * disclosureDigitWidth + disclosureCountPadding * 2)))
             : disclosureDiameter
         return CGRect(
-            x: topic.maxX + disclosureGap, y: topic.midY - disclosureDiameter / 2,
+            x: side == .left ? topic.minX - disclosureGap - width : topic.maxX + disclosureGap,
+            y: topic.midY - disclosureDiameter / 2,
             width: width, height: disclosureDiameter)
     }
 
-    static func disclosureHitFrame(for topic: CGRect, hiddenCount: Int = 0) -> CGRect {
-        disclosureFrame(for: topic, hiddenCount: hiddenCount).insetBy(
+    static func disclosureHitFrame(for topic: CGRect, hiddenCount: Int = 0, side: BranchSide = .right) -> CGRect {
+        disclosureFrame(for: topic, hiddenCount: hiddenCount, side: side).insetBy(
             dx: -disclosureHitPadding, dy: -disclosureHitPadding)
     }
 
-    static func agentSummaryFrame(for topic: CGRect, hiddenCount: Int, width: CGFloat) -> CGRect {
-        let disclosure = disclosureFrame(for: topic, hiddenCount: hiddenCount)
+    static func agentSummaryFrame(for topic: CGRect, hiddenCount: Int, width: CGFloat, side: BranchSide = .right)
+        -> CGRect
+    {
+        let disclosure = disclosureFrame(for: topic, hiddenCount: hiddenCount, side: side)
         return CGRect(
-            x: disclosure.maxX + agentSummaryGap, y: topic.midY - agentSummaryHeight / 2,
+            x: side == .left ? disclosure.minX - agentSummaryGap - width : disclosure.maxX + agentSummaryGap,
+            y: topic.midY - agentSummaryHeight / 2,
             width: width, height: agentSummaryHeight)
     }
 

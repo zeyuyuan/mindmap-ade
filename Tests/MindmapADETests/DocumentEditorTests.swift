@@ -110,6 +110,25 @@ struct DocumentEditorTests {
         #expect(view.document.blocks.last == .init(.paragraph, runs: [.init("next")]))
     }
 
+    @Test func plainPasteReplacesTheSelectionLiterallyAndUndoesInOneStep() throws {
+        let view = editor("# Heading\nOriginal")
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        let raw = "# 标题\n\t- [ ] **literal**\n"
+        item.setString(raw, forType: .string)
+        item.setString("- alternate", forType: DocumentTextView.markdownType)
+        clipboard.writeObjects([item])
+        let before = view.document
+        let storage = try #require(view.textStorage)
+        view.setSelectedRange(storage.mutableString.range(of: "Original"))
+        view.pastePlainText(from: clipboard)
+        #expect(view.document.blocks.first == before.blocks.first)
+        #expect(Array(view.document.blocks.dropFirst()) == BlockDocument(plainText: raw).blocks)
+        view.undoManager?.undo()
+        #expect(view.document == before)
+    }
+
     @Test func deletingBetweenBlocksIgnoresTheirPresentationMarkers() throws {
         let view = editor("- [ ] a\n- [x] b")
         let storage = try #require(view.textStorage)

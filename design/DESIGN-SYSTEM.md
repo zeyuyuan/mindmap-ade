@@ -45,11 +45,13 @@ Defined in `Sources/MindMapCore/Layout.swift`, in `MapMetrics`. Sizes are world-
 | `horizontalGap` / `verticalGap` | 64 / 16 pt | Parent-to-child and sibling-subtree separation |
 | `rootGap` | 64 pt | Separation when adding a root after an existing tree |
 
-Sticky notes use `CanvasStyle.noteRadius` (4 pt) and `notePaperColor` in both the preview and the editor. The paper's sRGB values are (1, 0.94, 0.72) in light mode and (0.32, 0.27, 0.14) in dark mode. Increased contrast uses (1, 0.91, 0.60) and (0.26, 0.21, 0.10), respectively. The top strip (`noteHeaderHeight`, 20 pt) holds a centered `noteGripSize` (24 × 2 pt) in tertiary label color. The compact editor's trailing system button expands the same paper to `expandedNoteSize` (up to 600 × 480 pt), with a 16 pt `expandedNoteMargin` and 48 pt `expandedNoteBottomInset` above the floating controls. The area below the grip belongs to the Markdown body in both sizes. The note’s canvas menu offers Edit, Expand, Copy, and Delete. Notes sit above all branches. Successive keyboard-created notes cascade by `noteCascadeOffset` (20 pt) from the selected visible note.
+Sticky notes use `CanvasStyle.noteRadius` (4 pt) and `notePaperColor` in both the preview and the editor. The paper's sRGB values are (1, 0.94, 0.72) in light mode and (0.32, 0.27, 0.14) in dark mode. Increased contrast uses (1, 0.91, 0.60) and (0.26, 0.21, 0.10), respectively. The top strip (`noteHeaderHeight`, 20 pt) holds a centered `noteGripSize` (24 × 2 pt) in tertiary label color. The compact editor's trailing system button expands the same paper to `expandedNoteSize` (up to 600 × 480 pt), with a 16 pt `expandedNoteMargin` and 48 pt `expandedNoteBottomInset` above the floating controls. The area below the grip belongs to the Markdown body in both sizes. The note’s canvas menu offers editing, expansion, clipboard actions, duplication, and deletion. Notes sit above all branches. Successive keyboard-created notes cascade by `noteCascadeOffset` (20 pt) from the selected visible note.
 
 The editor and preview share `DocumentPresentation` typography. Use 13 pt system body, semibold headings at 20, 16, and 14 pt, and system monospace for code. Blocks have 4 pt paragraph spacing, 16 pt hanging indents for lists and quotes, 8 pt vertical padding, and a 20 pt leading and trailing gutter. Use system link color, secondary label color for quotes and completed tasks, and a strike through completed task text. The leading gutter reveals the current block's 10 pt drag handle at 55% opacity. A 4 pt drag threshold reveals a 2 pt system accent insertion line. Render the paper on the canvas at world scale and its expanded surface at system scale.
 
 Empty ordinary topics display the secondary placeholder “New topic” and use plain text. Center the typographic line box for single-line topics and the empty editor. Place multiple lines from the top inset, including explicit blank lines. Complete text is retained even when the preview is clipped. Text and visible markers determine card width. Branch controls sit outside the card.
+
+Center each column of a two-sided tree vertically on its root. Use the same horizontal and vertical gaps on both sides. Child connectors leave the parent’s outward edge and meet the child’s inward edge. Fold controls and Agent summaries follow the outward edge. Card text, icons, and tags keep their reading order.
 
 ### Node markers
 
@@ -96,6 +98,7 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 | `dropHorizontalReach` / `dropVerticalReach` | 24 / 12 pt | Reach outside a topic for drag targets, capped at half the horizontal branch gap and the vertical branch gap in world coordinates |
 | `dropOutlinePadding` / `dropOutlineWidth` | 4 / 2 pt | Inset and stroke width of the drop outline around a target topic |
 | `draggedTopicOpacity` | 0.72 | Allows prospective drop targets to remain visible under the dragged branch |
+| `cutTopicOpacity` | 0.50 | Marks the source topics while a branch move is waiting for its destination |
 | `unfocusedBranchOpacity` | 0.24 | Cards and connectors outside the focused branch |
 | `dragPanEdge` / `dragPanSpeed` | 36 pt / 680 pt per second | Edge zone and maximum speed for panning during a branch drag |
 | `findBarWidth` / `findBarCornerRadius` / `findBarInset` | 340 / 14 / 12 pt | Floating Liquid Glass find card width, continuous corners, and viewport inset |
@@ -122,7 +125,7 @@ Defined in `Sources/MindmapADE/UI/Canvas/CanvasStyle.swift`.
 | `floatingChromeInset` / `floatingControlSpacing` | 12 / 4 pt | Edge margin and control spacing for floating Liquid Glass canvas pills |
 | `floatingPillHorizontalPadding` / `floatingPillVerticalPadding` | 10 / 6 pt | Internal padding for floating Liquid Glass pills |
 | `textDetailScale` / `overviewBranchExtent` | 0.22 / 8 pt | Hide unreadably small text, shadows, and simplify subtrees whose projected bounds are tiny |
-| `disclosureDiameter` / `disclosureGap` | 16 / 8 pt | External circular branch control on the outgoing connector, measured from the card's right edge |
+| `disclosureDiameter` / `disclosureGap` | 16 / 8 pt | External circular branch control on the outgoing connector, measured from the card’s outward edge |
 | `disclosureHitPadding` / `disclosureGlyphRadius` | 4 / 3.5 pt | Extra pointer hit area and minus half-stroke length |
 | `disclosureCountFontSize` / `disclosureCountPadding` | 10 / 5 pt | Monospaced semibold hidden-topic count and horizontal badge padding |
 | `disclosureMaximumWidth` | 48 pt | Maximum count-badge width, derived from the parent-to-child gap minus the control gap and both hit insets |
@@ -150,6 +153,16 @@ Resource cards use a leading SF Symbol on a concentric (`resourceIconRadius`) so
 Lay out the native text editor in world coordinates at the topic's depth font size and scale the editor view with the camera. Use the draft dimensions to lay out the tree, including neighboring topics and connectors, as text changes. Keep the editor clipped to the space the current tree layout has assigned, including while a new layout is pending. Preserve the viewport when committing an inline text edit. Reserve space for empty and trailing lines so the insertion point stays visible. Scroll overflowing text within the topic and reserve the same trailing inset in the editor and preview. Keep native caret, selection, and input-method geometry in the same text-container coordinate system.
 
 The right detail pane (Agent terminal or Git Changes) opens to the right of the canvas at half the board width. Keep its controls in the pane header, with icon buttons and help labels so they fit at the minimum window size. The divider adjusts the two pane widths without changing the terminal font size and displays a subtle accent grab indicator on hover or drag. Inside the Git Changes pane, a horizontal divider separates the changed files or commit list from the monospaced unified diff view.
+
+## Topic Relationships
+
+User-created topic relationships use a curved 1.5 pt stroke with a 4/4 dash, an 8 pt open arrowhead, and a 6 pt screen-space hit radius. `relationshipColor` uses sRGB (0.14, 0.44, 0.49) in light appearance and (0.48, 0.78, 0.81) in dark appearance. Increased contrast uses (0.06, 0.31, 0.35) and (0.69, 0.92, 0.94). The preview uses the system accent and outlines the destination card. A completed arrow starts without a label. Selection uses the system accent and the 2 pt highlighted stroke. Show one 8 pt circular handle at the selected curve’s midpoint, with a canvas-colored fill and a 1.5 pt accent outline. Keep the handle at a constant screen size while zooming. Set labels in 11 pt medium system type, 8 pt outside the curve, in a 20 pt high frame up to 176 pt wide. The native inline label field is 176 pt wide within the available viewport.
+
+## Topic Boundaries
+
+Draw a 1 pt solid outline with a transparent interior and a 12 pt corner radius. Leave 12 pt at the sides of the enclosed branches, 8 pt above and 4 pt below. Include folded branch badges in the enclosed area. Leave at least 4 pt between nested outlines and 8 pt above and below a titled inner outline. Use a 6 pt screen-space hit radius around the edge. The interior passes clicks through to the canvas and its topics.
+
+`boundaryColor` uses sRGB (0.52, 0.49, 0.65) in light appearance and (0.59, 0.57, 0.70) in dark appearance. Increased contrast uses (0.33, 0.30, 0.46) and (0.79, 0.77, 0.90). Selection uses a 1.5 pt system accent outline. Set the optional title in 11 pt medium system type using the system label color, switching to the accent on selection. Place it on the top edge, 16 pt from the leading corner, with a 4 pt gap in the stroke on either side and a maximum width of 220 pt. Use the shared 176 pt native field for editing.
 
 ## Spacing
 

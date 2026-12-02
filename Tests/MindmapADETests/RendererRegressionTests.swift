@@ -23,7 +23,8 @@ struct RendererRegressionTests {
         return count
     }
 
-    @Test func wideBranchesBatchEveryConnectorAndReusePathsWhilePanning() throws {
+    @Test(arguments: TreeLayoutStyle.allCases)
+    func wideBranchesBatchEveryConnectorAndReusePathsWhilePanning(style: TreeLayoutStyle) throws {
         _ = NSApplication.shared
         let ids = (0..<10_000).map { _ in UUID() }
         var board = MindMapBoard(root: MapNode(id: ids[0]))
@@ -34,6 +35,7 @@ struct RendererRegressionTests {
                         id: id,
                         node: MapNode(id: id, text: "Topic", children: index == 0 ? Array(ids.dropFirst()) : []))
                 }))
+        if let edit = board.settingLayout(style, forRoot: ids[0]) { board.apply(edit) }
         let layout = TreeLayout.make(board: board, sizes: [:])
         let host = CALayer()
         let renderer = MapRenderer(layer: host)
@@ -58,7 +60,9 @@ struct RendererRegressionTests {
             board: board, layout: TreeLayout.make(board: board, sizes: [:]), camera: MapCamera(),
             viewport: viewport, selection: [], backingScale: 2)
         #expect(connectors(in: host).isEmpty)
-        print("10,000-node star: \(original.count) connector layers, 9,999 curves; initial layer update \(elapsed)")
+        print(
+            "10,000-node \(style) layout: \(original.count) connector layers, 9,999 curves; initial layer update \(elapsed)"
+        )
     }
 
     @Test func aConnectorCrossingTheViewportSurvivesWhenBothTopicsAreCulled() throws {

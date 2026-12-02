@@ -480,7 +480,10 @@ struct NodeMarkerTests {
         #expect(canvas.window.childWindows?.isEmpty != false)
         try canvas.click(grip)
         let menu = try #require(canvas.view.menu(for: canvas.event(.rightMouseDown, at: grip)))
-        #expect(menu.items.map(\.title) == ["Edit Sticky Note", "Expand Sticky Note", "Copy Sticky Note", "Delete"])
+        #expect(
+            menu.items.map(\.title) == [
+                "Edit Sticky Note", "Expand Sticky Note", "Cut", "Copy Sticky Note", "Paste", "Duplicate", "Delete",
+            ])
         #expect(!canvas.actions.canEditMarkers)
         canvas.view.editSelection()
         let editor = try #require(canvas.editor as? DocumentTextView)

@@ -101,7 +101,8 @@ import Testing
     #expect(camera.scale == 4)
 }
 
-@Test func resizingATopicMatchesAFullLayoutAcrossBranchesAndFolds() throws {
+@Test(arguments: TreeLayoutStyle.allCases)
+func resizingATopicMatchesAFullLayoutAcrossBranchesAndFolds(style: TreeLayoutStyle) throws {
     var board = MindMapBoard(root: MapNode(text: "Root"))
     var ids = [try #require(board.roots.first?.id)]
     for index in 0..<96 {
@@ -112,6 +113,7 @@ import Testing
         ids.append(inserted.id)
     }
     for id in [ids[1], ids[2], ids[12]] { board.apply(try #require(board.togglingCollapse(id))) }
+    if let edit = board.settingLayout(style, forRoot: ids[0]) { board.apply(edit) }
     let expanded: Set<UUID> = [ids[1]]
     let sizes = Dictionary(
         uniqueKeysWithValues: ids.enumerated().map { index, id in

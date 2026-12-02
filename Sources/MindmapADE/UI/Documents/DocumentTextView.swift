@@ -1,6 +1,10 @@
 import AppKit
 import BlockDocuments
 
+extension NSPasteboard {
+    var plainTextForPasting: String? { string(forType: .string) ?? string(forType: DocumentTextView.markdownType) }
+}
+
 /// One TextKit 2 document view supports native cross-block selection, undo and input methods.
 /// Structural commands replace only the affected paragraphs in the text storage.
 final class DocumentTextView: CommandTextView {
@@ -364,19 +368,24 @@ final class DocumentTextView: CommandTextView {
         return pboard.setString(selection.markdown, forType: type)
     }
 
+    private func pasteIntoCodeBlock(_ text: String) -> Bool {
+        guard let storage = textStorage else { return false }
+        let selection = selectedRange()
+        let block = Presentation.paragraph(at: selection.location, in: storage)
+        guard block.kind == .code, selection.location >= block.body.location,
+            NSMaxRange(selection) <= NSMaxRange(block.body)
+        else { return false }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        insertDocument(BlockDocument(blocks: [Block(.code, runs: [.init(normalized)], language: block.language)]))
+        return true
+    }
+
+    override func insertLiteralText(_ text: String) {
+        if !pasteIntoCodeBlock(text) { insertDocument(BlockDocument(plainText: text)) }
+    }
+
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if let storage = textStorage, let literal = pboard.string(forType: .string) {
-            let selection = selectedRange()
-            let block = Presentation.paragraph(at: selection.location, in: storage)
-            if block.kind == .code && selection.location >= block.body.location
-                && NSMaxRange(selection) <= NSMaxRange(block.body)
-            {
-                let normalized = literal.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(
-                    of: "\r", with: "\n")
-                insertDocument(BlockDocument(blocks: [Block(runs: [.init(normalized)])]))
-                return true
-            }
-        }
+        if let text = pboard.string(forType: .string), pasteIntoCodeBlock(text) { return true }
         if type == Self.blockType, let data = pboard.data(forType: type),
             let doc = try? JSONDecoder().decode(BlockDocument.self, from: data)
         {

@@ -81,24 +81,45 @@ extension BlockDocument {
         var options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         options.appliesSourcePositionAttributes = includingLinkLabels && text.contains("[")
-        guard text.contains(where: { "*_`[\\".contains($0) }),
+        let hasCodeTags = text.range(of: "<code>", options: .literal) != nil && text.contains("</code>")
+        guard hasCodeTags || text.contains(where: { "*_`[\\&".contains($0) }),
             let parsed = try? AttributedString(markdown: text, options: options)
         else { return [Run(text)] }
+        var inCodeTag = false
         return parsed.runs.flatMap { span -> [Run] in
             let intent = span.inlinePresentationIntent ?? []
+            let visible = String(String.UnicodeScalarView(parsed.unicodeScalars[span.range]))
+            if hasCodeTags, intent.contains(.inlineHTML) {
+                if visible == "<code>" {
+                    inCodeTag = true
+                    return []
+                }
+                if visible == "</code>", inCodeTag {
+                    inCodeTag = false
+                    return []
+                }
+            }
             var marks: Marks = []
             if intent.contains(.stronglyEmphasized) { marks.insert(.bold) }
             if intent.contains(.emphasized) { marks.insert(.italic) }
-            if intent.contains(.code) { marks.insert(.code) }
-            let visible = String(parsed.characters[span.range])
+            if intent.contains(.code) || inCodeTag { marks.insert(.code) }
             let link = span.link?.absoluteString
             // Foundation attaches the URL to the entire label, flattening emphasis inside it.
             if includingLinkLabels, let link, let source = span.markdownSourcePosition,
-                let range = Range(source, in: text), text[range] != visible
+                let range = Range(source, in: text)
             {
-                let label = parseInline(String(text[range]), includingLinkLabels: false)
-                if label.map(\.text).joined() == visible {
-                    return label.map { Run($0.text, marks: $0.marks.union(marks), link: link) }
+                // Foundation excludes code fences at either end of a link label from its source range.
+                let start =
+                    text[..<range.lowerBound].lastIndex(where: { $0 != "`" }).map { text.index(after: $0) }
+                    ?? text.startIndex
+                let end = text[range.upperBound...].firstIndex(where: { $0 != "`" }) ?? text.endIndex
+                let label = text[start..<end]
+                let codeLabel = hasCodeTags && label.range(of: "<code>", options: .literal) != nil
+                if label != visible || codeLabel {
+                    let runs = parseInline(String(label), includingLinkLabels: false)
+                    if runs.map(\.text).joined() == visible || codeLabel {
+                        return runs.map { Run($0.text, marks: $0.marks.union(marks), link: link) }
+                    }
                 }
             }
             return [Run(visible, marks: marks, link: link)]
@@ -133,6 +154,17 @@ extension BlockDocument {
     }
 
     private static func inlineMarkdown(_ runs: [Run]) -> String {
+        let readable = writeInline(runs, protectingBoundaries: false)
+        guard runs.contains(where: { !$0.marks.isEmpty }),
+            runs.count > 1 || runs[0].text.first?.isWhitespace == true || runs[0].text.last?.isWhitespace == true
+        else { return readable }
+        // CommonMark's delimiter rules depend on both neighbors. Native selections can start or end anywhere.
+        let inline = readable.replacingOccurrences(of: "  \n", with: "\n")
+        if Block(runs: inlineRuns(inline)).runs == runs { return readable }
+        return writeInline(runs, protectingBoundaries: true)
+    }
+
+    private static func writeInline(_ runs: [Run], protectingBoundaries: Bool) -> String {
         var result = ""
         var open: [String] = []
         var link: String?
@@ -141,12 +173,12 @@ extension BlockDocument {
         }
         func finishLink() {
             if let link {
-                let destination = link.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(
-                    of: ")", with: "%29")
+                let destination = link.replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "(", with: "\\(").replacingOccurrences(of: ")", with: "\\)")
                 result += "](" + destination + ")"
             }
         }
-        for run in runs {
+        for (index, run) in runs.enumerated() {
             if run.link != link {
                 close(to: 0)
                 finishLink()
@@ -155,7 +187,7 @@ extension BlockDocument {
             }
             var marks: [String] = []
             if run.marks.contains(.bold) { marks.append("**") }
-            if run.marks.contains(.italic) { marks.append("_") }
+            if run.marks.contains(.italic) { marks.append(protectingBoundaries ? "_" : "*") }
             let common = zip(open, marks).prefix(while: { $0 == $1 }).count
             close(to: common)
             for next in marks.dropFirst(common) {
@@ -163,22 +195,60 @@ extension BlockDocument {
                 open.append(next)
             }
             if run.marks.contains(.code) {
-                let delimiter = fence(in: run.text, minimum: 1)
-                let pad = run.text.hasPrefix("`") || run.text.hasSuffix("`") ? " " : ""
-                result += delimiter + pad + run.text + pad + delimiter
+                result += inlineCode(run.text)
             } else {
-                for char in run.text {
-                    if char == "\n" {
-                        result += "  \n"
-                        continue
-                    }
-                    if "\\*`_[]".contains(char) { result += "\\" }
-                    result.append(char)
-                }
+                appendText(
+                    run.text, protectingBoundaries: protectingBoundaries, endsBlock: index == runs.count - 1,
+                    to: &result)
             }
         }
         close(to: 0)
         finishLink()
         return result
     }
+    private static func inlineCode(_ text: String) -> String {
+        if text.contains("\n") {
+            // CommonMark code spans replace newlines with spaces. Inline HTML keeps a native soft break.
+            var result = "<code>"
+            for scalar in text.unicodeScalars {
+                if scalar.properties.isWhitespace || scalar.properties.isPatternSyntax {
+                    result += "&#\(scalar.value);"
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+            return result + "</code>"
+        }
+        let delimiter = fence(in: text, minimum: 1)
+        let trimmedByMarkdown = text.hasPrefix(" ") && text.hasSuffix(" ") && text.contains(where: { $0 != " " })
+        let pad = text.hasPrefix("`") || text.hasSuffix("`") || trimmedByMarkdown ? " " : ""
+        return delimiter + pad + text + pad + delimiter
+    }
+
+    private static func appendText(_ text: String, protectingBoundaries: Bool, endsBlock: Bool, to output: inout String)
+    {
+        let scalars = text.unicodeScalars
+        let hasWebAddress = text.range(of: "www.", options: .caseInsensitive) != nil
+        for position in scalars.indices {
+            let scalar = scalars[position]
+            let last = scalars.index(after: position) == scalars.endIndex
+            if (protectingBoundaries && (position == scalars.startIndex || last))
+                || (last && endsBlock && text.hasSuffix("  "))
+            {
+                // Character references preserve whitespace and punctuation inside emphasis delimiters.
+                output += "&#\(scalar.value);"
+            } else if scalar == "\n" {
+                output += "  \n"
+            } else {
+                if "\\*`_[]&<".unicodeScalars.contains(scalar)
+                    || (scalar == ":" && scalars[position...].starts(with: "://".unicodeScalars))
+                    || (scalar == "." && hasWebAddress)
+                {
+                    output += "\\"
+                }
+                output.unicodeScalars.append(scalar)
+            }
+        }
+    }
+
 }

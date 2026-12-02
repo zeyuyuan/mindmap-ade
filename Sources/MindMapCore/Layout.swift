@@ -30,18 +30,24 @@ public enum MapMetrics {
 public struct PlacedNode: Sendable {
     public let id: UUID
     public let rootID: UUID
-    public let frame: CGRect
-    public let subtreeBounds: CGRect
+    public internal(set) var frame: CGRect
+    public internal(set) var subtreeBounds: CGRect
     public let depth: Int
     public let children: [UUID]
     public let descendantCount: Int
+    public internal(set) var side: BranchSide = .right
+    public internal(set) var isTwoSidedRoot = false
 }
 
 public struct MapLayout: Sendable {
+    /// Identifies one measured arrangement, including the positions of potential routing obstacles.
+    public fileprivate(set) var snapshotID = UUID()
     public var nodes: [UUID: PlacedNode]
     public var orderedIDs: [UUID]
     public var roots: [RootPlacement]
     public var bounds: CGRect
+    /// Visible folded topics with a descendant count drawn beyond their card.
+    public var foldedIDs: [UUID] = []
 
     public static let empty = MapLayout(nodes: [:], orderedIDs: [], roots: [], bounds: .zero)
 
@@ -89,18 +95,19 @@ public enum TreeLayout {
             descendantCounts[id] = board.nodes[id]?.children.reduce(0) { $0 + 1 + (descendantCounts[$1] ?? 0) } ?? 0
         }
 
-        var traversal: [(UUID, UUID, Int)] = []
-        var pending = board.roots.reversed().map { ($0.id, $0.id, 0) }
-        while let (id, root, depth) = pending.popLast() {
+        var traversal: [(UUID, UUID, Int, BranchSide)] = []
+        var pending = board.roots.reversed().map { ($0.id, $0.id, 0, BranchSide.right) }
+        while let (id, root, depth, side) = pending.popLast() {
             guard let node = board.nodes[id] else { continue }
-            traversal.append((id, root, depth))
+            traversal.append((id, root, depth, side))
             let children = node.displayedChildren(expandedAncestors: expandedAncestors)
-            pending.append(contentsOf: children.reversed().map { ($0, root, depth + 1) })
+            let config = depth == 0 && node.branchLayout?.style == .bothSides ? node.branchLayout : nil
+            pending.append(contentsOf: children.reversed().map { ($0, root, depth + 1, config?.sides[$0] ?? side) })
         }
 
         let fallback = CGSize(width: MapMetrics.minimumNodeWidth, height: MapMetrics.minimumNodeHeight)
         var heights: [UUID: CGFloat] = [:]
-        for (id, _, _) in traversal.reversed() {
+        for (id, _, _, _) in traversal.reversed() {
             guard let node = board.nodes[id] else { continue }
             let children = node.displayedChildren(expandedAncestors: expandedAncestors)
             let total =
@@ -123,35 +130,37 @@ public enum TreeLayout {
             }
             frames[root.id] = CGRect(origin: root.position, size: size)
         }
-        for (id, _, _) in traversal {
+        for (id, _, depth, side) in traversal {
             guard let frame = frames[id], let node = board.nodes[id] else { continue }
             let children = node.displayedChildren(expandedAncestors: expandedAncestors)
-            let total =
-                children.reduce(CGFloat.zero) { $0 + (heights[$1] ?? fallback.height) }
-                + CGFloat(max(0, children.count - 1)) * MapMetrics.verticalGap
             placeChildren(
-                children, of: frame, totalHeight: total,
+                children, of: frame, toward: depth == 0 && node.branchLayout?.style == .bothSides ? nil : side,
+                sideOfChild: { node.branchLayout?.sides[$0] ?? .right },
                 size: { sizes[$0] ?? fallback }, span: { heights[$0] ?? fallback.height },
                 place: { frames[$0] = $1 })
         }
 
         var placed: [UUID: PlacedNode] = [:]
-        for (id, root, depth) in traversal.reversed() {
+        var foldedIDs: [UUID] = []
+        for (id, root, depth, side) in traversal.reversed() {
             guard let frame = frames[id], let node = board.nodes[id] else { continue }
             let children = node.displayedChildren(expandedAncestors: expandedAncestors)
+            if children.isEmpty && !node.children.isEmpty { foldedIDs.append(id) }
             var bounds = frame
             for child in children {
                 if let subtree = placed[child]?.subtreeBounds { bounds = bounds.union(subtree) }
             }
+            let split = depth == 0 && node.branchLayout?.style == .bothSides
+            let leftOnly = split && !node.children.isEmpty && node.branchLayout?.sides.values.contains(.right) == false
             placed[id] = PlacedNode(
                 id: id, rootID: root, frame: frame, subtreeBounds: bounds, depth: depth, children: children,
-                descendantCount: descendantCounts[id] ?? 0
+                descendantCount: descendantCounts[id] ?? 0, side: leftOnly ? .left : side, isTwoSidedRoot: split
             )
         }
         let bounds = board.roots.compactMap { placed[$0.id]?.subtreeBounds }.reduce(CGRect.null) { $0.union($1) }
         return MapLayout(
             nodes: placed, orderedIDs: traversal.map { $0.0 }, roots: treeRoots + noteRoots,
-            bounds: bounds.isNull ? .zero : bounds
+            bounds: bounds.isNull ? .zero : bounds, foldedIDs: foldedIDs
         )
     }
 
@@ -177,7 +186,11 @@ public enum TreeLayout {
         var path = [id]
         var childDelta: CGFloat = 0
         while let current = path.last, let node = baseline.nodes[current] {
-            let span = max(current == id ? size.height : node.frame.height, childStackHeight(node) + childDelta)
+            // The root's own span never feeds another parent. Its columns are positioned independently.
+            let span =
+                current == root.id
+                ? node.subtreeBounds.height
+                : max(current == id ? size.height : node.frame.height, childStackHeight(node) + childDelta)
             spans[current] = span
             childDelta = span - node.subtreeBounds.height
             guard let parent = parents[current], baseline.nodes[parent] != nil else { break }
@@ -189,17 +202,17 @@ public enum TreeLayout {
             idInTree == id ? size : baseline.nodes[idInTree]?.frame.size ?? .zero
         }
         var result = baseline
+        result.snapshotID = UUID()
         var pending = [(root.id, CGRect(origin: root.frame.origin, size: topicSize(root.id)))]
-        while let (current, frame) = pending.popLast(), let old = baseline.nodes[current] {
+        while let (current, frame) = pending.popLast(), var old = baseline.nodes[current] {
             try Task.checkCancellation()
             let dx = frame.minX - old.frame.minX
             let dy = frame.minY - old.frame.minY
             if spans[current] == nil {
                 guard dx != 0 || dy != 0 else { continue }
-                result.nodes[current] = PlacedNode(
-                    id: old.id, rootID: old.rootID, frame: frame,
-                    subtreeBounds: old.subtreeBounds.offsetBy(dx: dx, dy: dy),
-                    depth: old.depth, children: old.children, descendantCount: old.descendantCount)
+                old.frame = frame
+                old.subtreeBounds = old.subtreeBounds.offsetBy(dx: dx, dy: dy)
+                result.nodes[current] = old
                 for childID in old.children {
                     if let child = baseline.nodes[childID] {
                         pending.append((childID, child.frame.offsetBy(dx: dx, dy: dy)))
@@ -210,12 +223,16 @@ public enum TreeLayout {
 
             let pathChild = pathChildren[current].flatMap { baseline.nodes[$0] }
             let spanDelta = pathChild.map { (spans[$0.id] ?? 0) - $0.subtreeBounds.height } ?? 0
-            result.nodes[current] = PlacedNode(
-                id: old.id, rootID: old.rootID, frame: frame, subtreeBounds: frame,
-                depth: old.depth, children: old.children, descendantCount: old.descendantCount)
-            if frame.maxX != old.frame.maxX || frame.midY != old.frame.midY || spanDelta != 0 {
+            let previous = old.frame
+            old.frame = frame
+            old.subtreeBounds = frame
+            result.nodes[current] = old
+            if old.side.outerEdge(of: frame) != old.side.outerEdge(of: previous) || frame.midY != previous.midY
+                || spanDelta != 0 || (old.isTwoSidedRoot && frame.width != previous.width)
+            {
                 placeChildren(
-                    old.children, of: frame, totalHeight: childStackHeight(old) + spanDelta, size: topicSize,
+                    old.children, of: frame, toward: old.isTwoSidedRoot ? nil : old.side,
+                    sideOfChild: { baseline.nodes[$0]?.side ?? .right }, size: topicSize,
                     span: { spans[$0] ?? baseline.nodes[$0]?.subtreeBounds.height ?? 0 },
                     place: { pending.append(($0, $1)) })
             } else if let child = pathChild {
@@ -224,7 +241,8 @@ public enum TreeLayout {
                     (
                         child.id,
                         CGRect(
-                            x: child.frame.minX, y: child.frame.midY - childSize.height / 2,
+                            x: child.side.childX(width: childSize.width, of: frame),
+                            y: child.frame.midY - childSize.height / 2,
                             width: childSize.width, height: childSize.height)
                     ))
             }
@@ -232,13 +250,12 @@ public enum TreeLayout {
 
         for id in path {
             try Task.checkCancellation()
-            guard let node = result.nodes[id] else { continue }
+            guard var node = result.nodes[id] else { continue }
             let bounds = node.children.reduce(node.frame) { bounds, child in
                 result.nodes[child].map { bounds.union($0.subtreeBounds) } ?? bounds
             }
-            result.nodes[id] = PlacedNode(
-                id: id, rootID: node.rootID, frame: node.frame, subtreeBounds: bounds,
-                depth: node.depth, children: node.children, descendantCount: node.descendantCount)
+            node.subtreeBounds = bounds
+            result.nodes[id] = node
         }
         let bounds = result.roots.compactMap { result.nodes[$0.id]?.subtreeBounds }.reduce(CGRect.null) { $0.union($1) }
         result.bounds = bounds.isNull ? .zero : bounds
@@ -246,19 +263,31 @@ public enum TreeLayout {
     }
 
     private static func placeChildren(
-        _ children: [UUID], of parent: CGRect, totalHeight: CGFloat,
+        _ children: [UUID], of parent: CGRect, toward direction: BranchSide?, sideOfChild: (UUID) -> BranchSide,
         size: (UUID) -> CGSize, span: (UUID) -> CGFloat, place: (UUID, CGRect) -> Void
     ) {
-        var y = parent.midY - totalHeight / 2
-        for child in children {
-            let size = size(child)
-            let height = span(child)
-            place(
-                child,
-                CGRect(
-                    x: parent.maxX + MapMetrics.horizontalGap, y: y + (height - size.height) / 2,
-                    width: size.width, height: size.height))
-            y += height + MapMetrics.verticalGap
+        guard !children.isEmpty else { return }
+        func placeColumn(_ column: [UUID], on side: BranchSide) {
+            let totalHeight =
+                column.reduce(CGFloat.zero) { $0 + span($1) } + CGFloat(max(0, column.count - 1))
+                * MapMetrics.verticalGap
+            var y = parent.midY - totalHeight / 2
+            for child in column {
+                let size = size(child)
+                let height = span(child)
+                place(
+                    child,
+                    CGRect(
+                        x: side.childX(width: size.width, of: parent), y: y + (height - size.height) / 2,
+                        width: size.width, height: size.height))
+                y += height + MapMetrics.verticalGap
+            }
+        }
+        if let direction {
+            placeColumn(children, on: direction)
+        } else {
+            placeColumn(children.filter { sideOfChild($0) == .left }, on: .left)
+            placeColumn(children.filter { sideOfChild($0) == .right }, on: .right)
         }
     }
 }

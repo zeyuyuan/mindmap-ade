@@ -11,6 +11,7 @@ public struct MapNode: Identifiable, Codable, Equatable, Sendable {
     public private(set) var document: BlockDocument?
     public var children: [UUID]
     public var isCollapsed: Bool
+    public var branchLayout: BranchLayout?
     public var content: NodeContent
     /// Older archives can contain markers on sticky notes. Keep them when round-tripping the archive.
     public var markers = NodeMarkers()
@@ -26,7 +27,9 @@ public struct MapNode: Identifiable, Codable, Equatable, Sendable {
         self.content = content
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, children, isCollapsed, content, document, markers }
+    private enum CodingKeys: String, CodingKey {
+        case id, text, children, isCollapsed, content, document, markers, branchLayout
+    }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -36,6 +39,7 @@ public struct MapNode: Identifiable, Codable, Equatable, Sendable {
         text = try document?.plainText ?? values.decode(String.self, forKey: .text)
         children = try values.decode([UUID].self, forKey: .children)
         isCollapsed = try values.decode(Bool.self, forKey: .isCollapsed)
+        branchLayout = try values.decodeIfPresent(BranchLayout.self, forKey: .branchLayout)
         content = try values.decodeIfPresent(NodeContent.self, forKey: .content) ?? .text
     }
 
@@ -45,6 +49,7 @@ public struct MapNode: Identifiable, Codable, Equatable, Sendable {
         try values.encode(id, forKey: .id)
         try values.encode(children, forKey: .children)
         try values.encode(isCollapsed, forKey: .isCollapsed)
+        try values.encodeIfPresent(branchLayout, forKey: .branchLayout)
         try values.encode(content, forKey: .content)
         if let document {
             try values.encode(document, forKey: .document)
@@ -138,11 +143,18 @@ public struct BoardEdit: Sendable {
     public var nodes: [NodeReplacement]
     public var roots: [RootPlacement]?
     public var name: String?
+    public var relationships: [RelationshipEdit]
+    public var boundaries: [BoundaryEdit]
 
-    public init(nodes: [NodeReplacement] = [], roots: [RootPlacement]? = nil, name: String? = nil) {
+    public init(
+        nodes: [NodeReplacement] = [], roots: [RootPlacement]? = nil, name: String? = nil,
+        relationships: [RelationshipEdit] = [], boundaries: [BoundaryEdit] = []
+    ) {
         self.nodes = nodes
         self.roots = roots
         self.name = name
+        self.relationships = relationships
+        self.boundaries = boundaries
     }
 }
 
@@ -157,14 +169,17 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
     public var name: String
     public private(set) var roots: [RootPlacement]
     public private(set) var nodes: [UUID: MapNode]
+    public private(set) var relationships: [UUID: TopicRelationship] = [:]
+    public private(set) var boundaries: [UUID: TopicBoundary] = [:]
     private var parentIndex: [UUID: UUID] = [:]
     public private(set) var customTags: [NodeTag] = []
     private var knownCustomTags: Set<NodeTag> = []
     private(set) var markedNodeCount = 0
     private(set) var multiIconNodeCount = 0
     private(set) var documentCount = 0
+    public private(set) var branchLayoutCount = 0
 
-    private enum CodingKeys: String, CodingKey { case id, name, roots, nodes, customTags }
+    private enum CodingKeys: String, CodingKey { case id, name, roots, nodes, customTags, relationships, boundaries }
 
     public init(id: UUID = UUID(), name: String = "Untitled", root: MapNode = MapNode()) {
         self.id = id
@@ -175,6 +190,7 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
         markedNodeCount = root.markers.isEmpty ? 0 : 1
         multiIconNodeCount = root.markers.icons.count > 1 ? 1 : 0
         documentCount = root.document == nil ? 0 : 1
+        branchLayoutCount = root.branchLayout == nil ? 0 : 1
         for child in root.children { parentIndex[child] = root.id }
     }
 
@@ -184,12 +200,23 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
         name = try container.decode(String.self, forKey: .name)
         roots = try container.decode([RootPlacement].self, forKey: .roots)
         nodes = try container.decode([UUID: MapNode].self, forKey: .nodes)
+        for arrow in try container.decodeIfPresent([TopicRelationship].self, forKey: .relationships) ?? [] {
+            guard relationships.updateValue(arrow, forKey: arrow.id) == nil else {
+                throw BoardValidationError.invalidStructure
+            }
+        }
+        for boundary in try container.decodeIfPresent([TopicBoundary].self, forKey: .boundaries) ?? [] {
+            guard boundaries.updateValue(boundary, forKey: boundary.id) == nil else {
+                throw BoardValidationError.invalidStructure
+            }
+        }
         registerTags(try container.decodeIfPresent([NodeTag].self, forKey: .customTags) ?? [])
         for node in nodes.values {
             if !node.markers.isEmpty { markedNodeCount += 1 }
             if node.markers.icons.count > 1 { multiIconNodeCount += 1 }
             registerTags(node.markers.tags)
             if node.document != nil { documentCount += 1 }
+            if node.branchLayout != nil { branchLayoutCount += 1 }
             for child in node.children { parentIndex[child] = node.id }
         }
     }
@@ -202,6 +229,8 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
         try container.encode(name, forKey: .name)
         try container.encode(roots, forKey: .roots)
         try container.encode(nodes, forKey: .nodes)
+        if !relationships.isEmpty { try container.encode(Array(relationships.values), forKey: .relationships) }
+        if !boundaries.isEmpty { try container.encode(Array(boundaries.values), forKey: .boundaries) }
         if !customTags.isEmpty { try container.encode(customTags, forKey: .customTags) }
     }
 
@@ -233,26 +262,78 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
             if node.content.kind == .note && (parents[id] != nil || !node.children.isEmpty) {
                 throw BoardValidationError.invalidStructure
             }
+            if let layout = node.branchLayout,
+                node.content.kind == .note || layout.sides.count != node.children.count
+                    || !node.children.allSatisfy({ layout.sides[$0] != nil })
+            {
+                throw BoardValidationError.invalidStructure
+            }
             pending.append(contentsOf: node.children)
         }
         guard visited.count == nodes.count else { throw BoardValidationError.invalidStructure }
+        var pairs = Set<Set<UUID>>()
+        for arrow in relationships.values {
+            guard arrow.hasValidBend, arrow.source != arrow.target, supportsRelationship(at: arrow.source),
+                supportsRelationship(at: arrow.target), pairs.insert([arrow.source, arrow.target]).inserted
+            else { throw BoardValidationError.invalidStructure }
+        }
+        guard boundaries.values.allSatisfy({ reconciled($0) == $0 }) else {
+            throw BoardValidationError.invalidStructure
+        }
         return self
     }
 
     @discardableResult
-    public mutating func apply(_ edit: BoardEdit) -> BoardEdit {
-        let inverse = BoardEdit(
+    public mutating func apply(_ edit: BoardEdit, branchHeights: [UUID: CGFloat] = [:]) -> BoardEdit {
+        var inverse = BoardEdit(
             nodes: edit.nodes.map { NodeReplacement(id: $0.id, node: nodes[$0.id]) },
             roots: edit.roots == nil ? nil : roots,
             name: edit.name == nil ? nil : name
         )
         let linkChanges = edit.nodes.filter { (nodes[$0.id]?.children ?? []) != ($0.node?.children ?? []) }
+        var changedSiblingLists = Set<UUID?>()
+        var changingRootRole: [UUID: MapNode] = [:]
+        if !boundaries.isEmpty {
+            for replacement in linkChanges { changedSiblingLists.insert(replacement.id) }
+            if let nextRoots = edit.roots {
+                changedSiblingLists.insert(nil)
+                if branchLayoutCount > 0 {
+                    for id in Set(roots.map(\.id)).symmetricDifference(nextRoots.map(\.id)) {
+                        if let node = nodes[id], node.branchLayout?.style == .bothSides {
+                            changingRootRole[id] = node
+                            changedSiblingLists.insert(id)
+                        }
+                    }
+                }
+            }
+            for replacement in edit.nodes where replacement.node?.content.kind == .note {
+                if let previous = nodes[replacement.id], previous.content.kind != .note {
+                    changedSiblingLists.insert(parentIndex[replacement.id])
+                }
+            }
+        }
         for replacement in linkChanges {
             for child in nodes[replacement.id]?.children ?? [] where parentIndex[child] == replacement.id {
                 parentIndex.removeValue(forKey: child)
             }
         }
+        var layoutOwners = Set(changingRootRole.keys)
+        var flattenWhenAttached = Set(changingRootRole.keys)
         for replacement in edit.nodes {
+            changingRootRole.removeValue(forKey: replacement.id)
+            let oldLayout = nodes[replacement.id]?.branchLayout
+            let newLayout = replacement.node?.branchLayout
+            if oldLayout != nil { branchLayoutCount -= 1 }
+            if newLayout != nil {
+                branchLayoutCount += 1
+                if nodes[replacement.id] == nil, newLayout?.style == .bothSides {
+                    flattenWhenAttached.insert(replacement.id)
+                }
+                if oldLayout != newLayout || nodes[replacement.id]?.children != replacement.node?.children {
+                    layoutOwners.insert(replacement.id)
+                }
+            }
+            if !boundaries.isEmpty, oldLayout != newLayout { changedSiblingLists.insert(replacement.id) }
             let old = nodes[replacement.id]?.markers
             let new = replacement.node?.markers
             if old?.isEmpty == false { markedNodeCount -= 1 }
@@ -270,8 +351,97 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
             for child in replacement.node?.children ?? [] { parentIndex[child] = replacement.id }
         }
         if let value = edit.roots { roots = value }
+        if !layoutOwners.isEmpty {
+            let explicit = Set(edit.boundaries.map(\.id))
+            var ranges: [UUID: [[UUID]]] = [:]
+            func collect(_ group: TopicBoundary) {
+                guard group.members.count > 1 else { return }
+                var members: [UUID: [UUID]] = [:]
+                for id in group.members {
+                    if let owner = parentIndex[id], layoutOwners.contains(owner) {
+                        members[owner, default: []].append(id)
+                    }
+                }
+                for (owner, ids) in members where ids.count > 1 { ranges[owner, default: []].append(ids) }
+            }
+            for group in boundaries.values where !explicit.contains(group.id) { collect(group) }
+            for case .put(let group) in edit.boundaries { collect(group) }
+            for id in layoutOwners {
+                guard var node = nodes[id], var config = node.branchLayout else { continue }
+                let groups = ranges[id] ?? []
+                if parentIndex[id] != nil, flattenWhenAttached.contains(id), !groups.isEmpty {
+                    node.children = BranchLayout.groups(node.children, boundedBy: groups).flatMap { $0 }
+                }
+                // Stored sides are bookmarks while a tree is single-column or attached under another topic.
+                let split = parentIndex[id] == nil && config.style == .bothSides
+                config.assign(
+                    node.children, boundaries: split ? groups : [], height: { branchSpan($0, measured: branchHeights) })
+                node.branchLayout = config
+                if let old = changingRootRole[id], old != node {
+                    inverse.nodes.append(.init(id: id, node: old))
+                }
+                nodes[id] = node
+            }
+        }
         if let value = edit.name { name = value }
+        var changes = edit.relationships
+        if !relationships.isEmpty {
+            let removed = Set(edit.nodes.lazy.filter { $0.node == nil || $0.node?.content.kind == .note }.map(\.id))
+            if !removed.isEmpty {
+                let explicit = Set(changes.map(\.id))
+                for arrow in relationships.values
+                where !explicit.contains(arrow.id)
+                    && (removed.contains(arrow.source) || removed.contains(arrow.target))
+                {
+                    changes.append(.remove(arrow.id))
+                }
+            }
+        }
+        for change in changes {
+            let id = change.id
+            let previous = relationships[id]
+            switch change {
+            case .put(let arrow):
+                // An endpoint may have disappeared outside the undo history (for example, a Git Changes card).
+                guard arrow.hasValidBend, arrow.source != arrow.target, supportsRelationship(at: arrow.source),
+                    supportsRelationship(at: arrow.target), previous != arrow
+                else { continue }
+                relationships[id] = arrow
+            case .remove:
+                guard previous != nil else { continue }
+                relationships.removeValue(forKey: id)
+            }
+            inverse.relationships.append(previous.map(RelationshipEdit.put) ?? .remove(id))
+        }
+        inverse.relationships.reverse()
+        inverse.boundaries = applyBoundaryChanges(edit.boundaries, changedParents: changedSiblingLists)
         return inverse
+    }
+
+    private mutating func applyBoundaryChanges(_ edits: [BoundaryEdit], changedParents: Set<UUID?>) -> [BoundaryEdit] {
+        var inverse: [BoundaryEdit] = []
+        if !changedParents.isEmpty {
+            let explicit = Set(edits.map(\.id))
+            for group in boundaries.values where changedParents.contains(group.parentID) && !explicit.contains(group.id)
+            {
+                let next = reconciled(group)
+                guard next != group else { continue }
+                boundaries[group.id] = next
+                inverse.append(.put(group))
+            }
+        }
+        for change in edits {
+            let previous = boundaries[change.id]
+            let next: TopicBoundary?
+            switch change {
+            case .put(let group): next = reconciled(group)
+            case .remove: next = nil
+            }
+            guard next != previous else { continue }
+            boundaries[change.id] = next
+            inverse.append(previous.map(BoundaryEdit.put) ?? .remove(change.id))
+        }
+        return inverse.reversed()
     }
 
     public func inserting(
@@ -333,6 +503,7 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
             let index = owner.children.firstIndex(of: childID)
         {
             owner.children[index] = parent.id
+            if let side = owner.branchLayout?.sides[childID] { owner.branchLayout?.sides[parent.id] = side }
             changes.append(NodeReplacement(id: ownerID, node: owner))
             return BoardEdit(nodes: changes)
         }
@@ -413,7 +584,8 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
 
     /// Moves a selection atomically; nil-parent drops preserve the positions and order of existing roots.
     public func movingBranches(
-        _ selection: Set<UUID>, to parent: UUID?, at index: Int? = nil, positions: [UUID: CGPoint] = [:]
+        _ selection: Set<UUID>, to parent: UUID?, at index: Int? = nil, positions: [UUID: CGPoint] = [:],
+        on side: BranchSide? = nil
     ) -> BoardEdit? {
         let ids = topLevelSelection(selection)
         guard !ids.isEmpty else { return nil }
@@ -443,6 +615,9 @@ public struct MindMapBoard: Identifiable, Codable, Equatable, Sendable {
             let destination = min(max(0, index ?? owner.children.count), owner.children.count)
             owner.children.insert(contentsOf: ids, at: destination)
             owner.isCollapsed = false
+            if let side, layoutStyle(ofRoot: parent) == .bothSides {
+                for id in ids { owner.branchLayout?.sides[id] = side }
+            }
             replacements[parent] = owner
             nextRoots.removeAll { moving.contains($0.id) }
         } else if let index {

@@ -16,7 +16,11 @@ public struct WorkspaceArchive: Codable, Sendable {
     private static let stickyNotesArchiveVersion = 11
     private static let documentArchiveVersion = 12
     private static let markerArchiveVersion = 13
-    public static let currentVersion = 14
+    private static let multipleIconsArchiveVersion = 14
+    private static let relationshipArchiveVersion = 15
+    private static let manualCurveArchiveVersion = 16
+    private static let boundaryArchiveVersion = 17
+    public static let currentVersion = 18
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, boards, deletedBoards, cameras, selectedBoardID, agentRuns, selections, agentPane, rightPane
@@ -123,10 +127,31 @@ public struct WorkspaceArchive: Codable, Sendable {
     }
 
     private static func version(for boards: [MindMapBoard], deleted: [DeletedBoardRecord]) -> Int {
+        if boards.contains(where: { $0.branchLayoutCount > 0 })
+            || deleted.contains(where: { $0.board.branchLayoutCount > 0 })
+        {
+            return currentVersion
+        }
+        if boards.contains(where: { !$0.boundaries.isEmpty })
+            || deleted.contains(where: { !$0.board.boundaries.isEmpty })
+        {
+            return boundaryArchiveVersion
+        }
+        func hasManualCurve(_ board: MindMapBoard) -> Bool {
+            board.relationships.values.contains { $0.bend != nil }
+        }
+        if boards.contains(where: hasManualCurve) || deleted.contains(where: { hasManualCurve($0.board) }) {
+            return manualCurveArchiveVersion
+        }
+        if boards.contains(where: { !$0.relationships.isEmpty })
+            || deleted.contains(where: { !$0.board.relationships.isEmpty })
+        {
+            return relationshipArchiveVersion
+        }
         if boards.contains(where: { $0.multiIconNodeCount > 0 })
             || deleted.contains(where: { $0.board.multiIconNodeCount > 0 })
         {
-            return currentVersion
+            return multipleIconsArchiveVersion
         }
         if boards.contains(where: { $0.markedNodeCount > 0 || !$0.customTags.isEmpty })
             || deleted.contains(where: { $0.board.markedNodeCount > 0 || !$0.board.customTags.isEmpty })

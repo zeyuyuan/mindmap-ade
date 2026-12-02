@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ResourcePlacementProblem: Equatable, Sendable {
+public enum ResourcePlacementProblem: Error, Equatable, Sendable {
     case projectBelowResource, worktreeSourceChange, missingGitProject, differentRepository
     case agentWorktreeChange, missingAgentWorktree
     case gitChangesWorktreeChange, missingGitChangesWorktree
@@ -121,17 +121,19 @@ extension MindMapBoard {
     }
 
     public func resourceMoveProblem(
-        for branches: [UUID: BranchResources], to parent: UUID?
+        for branches: [UUID: BranchResources], to parent: UUID?, from source: MindMapBoard? = nil
     ) -> ResourcePlacementProblem? {
         guard !branches.isEmpty else { return nil }
         let path = resourceAncestors(of: parent)
         let context = context(startingAt: parent)
-        for (id, resources) in branches where parents[id] != parent {
+        for (id, resources) in branches where source != nil || parents[id] != parent {
             if resources.hasProject && (path.projectCount > 0 || path.hasSource) { return .projectBelowResource }
             if resources.requiresGitProject && path.projectCount > 1 { return .projectBelowResource }
             if let problem = resources.projectProblem(gitDirectory: path.gitDirectory) { return problem }
             if resources.usesAncestorSource {
-                if let source = context.worktreeID, parent != source || nodes[id]?.content.kind != .worktree {
+                if let worktree = context.worktreeID,
+                    parent != worktree || (source ?? self).nodes[id]?.content.kind != .worktree
+                {
                     return .worktreeSourceChange
                 }
                 if resources.sourceID(in: context) != resources.worktreeSourceID

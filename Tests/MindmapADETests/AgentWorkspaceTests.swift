@@ -1,4 +1,5 @@
 import AppKit
+import BlockDocuments
 import Carbon.HIToolbox
 import Darwin
 import Foundation
@@ -634,6 +635,22 @@ struct AgentWorkspaceTests {
                     "text": "- [ ] Review /p1",
                 ]))
         #expect(session.board.nodes[noteID]?.editableDocument.markdown == "- [ ] Review /p1")
+        let richText = BlockDocument(blocks: [.init(runs: [.init("foo"), .init("bar", marks: .italic), .init("baz")])])
+        let nativeNote = try #require(session.board.nodes[noteID]).withDocument(richText)
+        session.apply(BoardEdit(nodes: [.init(id: noteID, node: nativeNote)]), named: "Edit Sticky Note")
+        let formattedNote = try toolResult(await call("get_node", ["nodeId": noteID.uuidString, "field": "text"]))
+        let markdown = try #require(formattedNote["text"] as? String)
+        _ = try toolResult(
+            await call(
+                "update_node",
+                [
+                    "nodeId": noteID.uuidString, "operationId": "append-to-formatted-note",
+                    "expectedRevision": session.revision, "text": markdown + "!",
+                ]))
+        #expect(
+            session.board.nodes[noteID]?.editableDocument.blocks.first?.runs == [
+                .init("foo"), .init("bar", marks: .italic), .init("baz!"),
+            ])
         let newTopic = try toolResult(
             await call(
                 "create_node",

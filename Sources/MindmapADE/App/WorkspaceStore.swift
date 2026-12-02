@@ -4,7 +4,7 @@ import Darwin
 import MindMapCore
 import Observation
 
-private nonisolated let boardNodeLimitMessage =
+nonisolated let boardNodeLimitMessage =
     "A board can have up to \(MindMapBoard.maximumNodeCount.formatted()) topics."
 
 enum AgentMapChange: String {
@@ -35,46 +35,132 @@ final class BoardSession: Identifiable {
         let expiresAt: ContinuousClock.Instant
     }
 
+    private final class Transfer {
+        weak var source: BoardSession?
+        weak var destination: BoardSession?
+        var isAvailable = true
+
+        init(from source: BoardSession, to destination: BoardSession) {
+            self.source = source
+            self.destination = destination
+        }
+
+        func otherBoard(than session: BoardSession) -> BoardSession? {
+            source === session ? destination : source
+        }
+    }
+
     private struct HistoryEntry {
         let edit: BoardEdit
-        let previous: BoardEdit
+        let appliedNodes: [NodeReplacement]
         let action: String
         let uses: [MarkerUsage.Use]
         let agentTopics: Set<UUID>
+        let transfer: Transfer?
         let time = ContinuousClock.now
 
         init(
-            edit: BoardEdit, previous: BoardEdit, action: String, agentTopics: Set<UUID> = [],
-            uses: [MarkerUsage.Use] = []
+            edit: BoardEdit, appliedTo board: MindMapBoard, action: String, agentTopics: Set<UUID> = [],
+            uses: [MarkerUsage.Use] = [], transfer: Transfer? = nil
         ) {
             self.edit = edit
-            self.previous = previous
+            appliedNodes = edit.nodes.map { NodeReplacement(id: $0.id, node: board.nodes[$0.id]) }
             self.action = action
             self.uses = uses
             self.agentTopics = agentTopics
+            self.transfer = transfer
         }
 
         func replay(on board: MindMapBoard) -> BoardEdit {
             var replay = edit
+            var syncedCardsToRemove: [NodeReplacement] = []
             // Draft updates can change fields outside the undo history.
-            replay.nodes = zip(edit.nodes, previous.nodes).map { replacement, original in
-                guard let target = replacement.node, let source = original.node,
-                    var current = board.nodes[replacement.id]
-                else { return replacement }
-                if source.text != target.text || source.document != target.document {
-                    if let document = target.document {
-                        current = current.withDocument(document)
-                    } else {
-                        current.text = target.text
+            replay.nodes = zip(edit.nodes, appliedNodes).compactMap { replacement, original in
+                guard let source = original.node else { return replacement }
+                guard let current = board.nodes[replacement.id] else { return nil }
+                guard let target = replacement.node else {
+                    // Undoing a duplicated worktree also removes changes cards added later by Git sync.
+                    if current.content.kind == .worktree, current.children != source.children {
+                        let originalChildren = Set(source.children)
+                        for child in current.children
+                        where !originalChildren.contains(child) && board.nodes[child]?.content.kind == .gitChanges {
+                            syncedCardsToRemove.append(NodeReplacement(id: child, node: nil))
+                        }
                     }
+                    return replacement
                 }
-                if source.markers != target.markers { current.markers = target.markers }
-                if source.content != target.content { current.content = target.content }
-                if source.children != target.children { current.children = target.children }
-                if source.isCollapsed != target.isCollapsed { current.isCollapsed = target.isCollapsed }
-                return NodeReplacement(id: replacement.id, node: current)
+                return NodeReplacement(
+                    id: replacement.id, node: Self.applyingChanges(from: source, to: target, on: current, in: board))
             }
+            replay.nodes.append(contentsOf: syncedCardsToRemove)
             return replay
+        }
+
+        /// Replay placement-specific differences onto the live branch, including edits that do not enter history.
+        func carryLiveNodes(removing removal: BoardEdit, from board: MindMapBoard, into insertion: inout BoardEdit) {
+            var departing: [UUID: MapNode] = [:]
+            for change in removal.nodes where change.node == nil { departing[change.id] = board.nodes[change.id] }
+            var recorded: [UUID: MapNode] = [:]
+            for (change, original) in zip(edit.nodes, appliedNodes) where change.node == nil {
+                recorded[change.id] = original.node
+            }
+            insertion.nodes = insertion.nodes.compactMap { change in
+                guard let target = change.node, let original = recorded[change.id] else { return change }
+                guard let live = departing.removeValue(forKey: change.id) else { return nil }
+                var restored = Self.applyingChanges(from: original, to: target, on: live, in: board)
+                // Only the reference to a prompt outside the branch changes when moving an Agent draft.
+                if case .agent(var agent) = live.content, case .agent(let before) = original.content,
+                    case .agent(let after) = target.content, agent.sourceTextID == before.sourceTextID
+                {
+                    agent.sourceTextID = after.sourceTextID
+                    restored.content = .agent(agent)
+                }
+                return NodeReplacement(id: change.id, node: restored)
+            }
+            // Git sync may have added a changes card since the move.
+            for (id, node) in departing where recorded[id] == nil {
+                insertion.nodes.append(NodeReplacement(id: id, node: node))
+            }
+        }
+
+        private static func applyingChanges(
+            from source: MapNode, to target: MapNode, on live: MapNode, in board: MindMapBoard
+        ) -> MapNode {
+            var current = live
+            if source.text != target.text || source.document != target.document {
+                if let document = target.document {
+                    current = current.withDocument(document)
+                } else {
+                    current.text = target.text
+                }
+            }
+            if source.markers != target.markers { current.markers = target.markers }
+            if source.content != target.content { current.content = target.content }
+            if source.children != target.children {
+                if current.content.kind == .worktree, current.children != source.children {
+                    // Git sync inserts cards at the front and removes clean cards outside edit history.
+                    let original = Set(source.children)
+                    let restoring = Set(target.children)
+                    let added = current.children.filter { !original.contains($0) && !restoring.contains($0) }
+                    current.children =
+                        added + target.children.filter { !original.contains($0) || board.nodes[$0] != nil }
+                } else {
+                    current.children = target.children
+                }
+            }
+            if source.isCollapsed != target.isCollapsed { current.isCollapsed = target.isCollapsed }
+            if source.branchLayout != target.branchLayout || source.children != target.children {
+                if var layout = target.branchLayout {
+                    // Out-of-history Git cards retain their placement during replay.
+                    for id in current.children where layout.sides[id] == nil {
+                        layout.sides[id] = current.branchLayout?.sides[id]
+                    }
+                    current.branchLayout = layout
+                } else if source.branchLayout != nil {
+                    current.branchLayout = nil
+                }
+            }
+            return current
         }
     }
 
@@ -94,26 +180,28 @@ final class BoardSession: Identifiable {
     private(set) var agentEditNotice: AgentEditNotice?
     private(set) var agentEditedTopics: [UUID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private(set) var board: MindMapBoard
+    @ObservationIgnored private var measuredBranchHeights: [UUID: CGFloat] = [:]
     @ObservationIgnored var markerUsage = MarkerUsage.shared
     @ObservationIgnored private var undoStack: [HistoryEntry] = []
     @ObservationIgnored private var redoStack: [HistoryEntry] = []
     @ObservationIgnored private var agentEditExpiry: Task<Void, Never>?
     @ObservationIgnored var didChange: (() -> Void)?
+    @ObservationIgnored var rejectTransfer: ((BoardEdit) -> String?)?
     @ObservationIgnored var rejectEdit: ((MindMapBoard, BoardEdit) -> String?)?
     @ObservationIgnored var isReadOnly = false
     private(set) var editError: String?
     var canUndo: Bool {
         _ = revision
-        return !undoStack.isEmpty
+        return undoStack.last.map { $0.transfer?.isAvailable != false } ?? false
     }
     var canRedo: Bool {
         _ = revision
-        return !redoStack.isEmpty
+        return redoStack.last.map { $0.transfer?.isAvailable != false } ?? false
     }
 
     var lastUndoTime: ContinuousClock.Instant? {
         _ = revision
-        return undoStack.last?.time
+        return canUndo ? undoStack.last?.time : nil
     }
 
     var undoTitle: String { undoStack.last.map { "Undo \($0.action)" } ?? "Undo" }
@@ -143,7 +231,7 @@ final class BoardSession: Identifiable {
     {
         guard let edit, let inverse = applyChange(edit) else { return false }
         if recordHistory {
-            record(HistoryEntry(edit: inverse, previous: edit, action: action, uses: markerUsage.record(usedMarkers)))
+            record(HistoryEntry(edit: inverse, appliedTo: board, action: action, uses: markerUsage.record(usedMarkers)))
         }
         didChange?()
         return true
@@ -151,7 +239,7 @@ final class BoardSession: Identifiable {
 
     func applyAgentEdit(_ edit: BoardEdit, change: AgentMapChange, highlighting topics: Set<UUID>) -> Bool {
         guard let inverse = applyChange(edit) else { return false }
-        let entry = HistoryEntry(edit: inverse, previous: edit, action: change.rawValue, agentTopics: topics)
+        let entry = HistoryEntry(edit: inverse, appliedTo: board, action: change.rawValue, agentTopics: topics)
         record(entry)
         let duration = CanvasStyle.agentEditHighlightDuration + .seconds(CanvasStyle.agentEditFadeDuration)
         let deadline = entry.time.advanced(by: duration)
@@ -162,36 +250,102 @@ final class BoardSession: Identifiable {
         return true
     }
 
-    func undo() {
-        guard let entry = undoStack.last else { return }
-        let edit = entry.replay(on: board)
-        guard let inverse = applyChange(edit) else { return }
-        undoStack.removeLast()
-        markerUsage.remove(entry.uses)
-        redoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action, uses: entry.uses))
-        for id in entry.agentTopics { clearAgentHighlight(for: id) }
-        if agentEditNotice?.undoTime == entry.time { agentEditNotice = nil }
-        didChange?()
+    func undo() { replayHistory(undoing: true) }
+    func redo() { replayHistory(undoing: false) }
+
+    func otherBoardForHistory(undoing: Bool) -> UUID? {
+        (undoing ? undoStack : redoStack).last?.transfer?.otherBoard(than: self)?.id
     }
 
-    func redo() {
-        guard let entry = redoStack.last else { return }
-        let edit = entry.replay(on: board)
-        guard let inverse = applyChange(edit) else { return }
-        redoStack.removeLast()
-        markerUsage.add(entry.uses)
-        undoStack.append(HistoryEntry(edit: inverse, previous: edit, action: entry.action, uses: entry.uses))
-        didChange?()
+    /// Both documents advance together, including when Undo is invoked from the other window.
+    static func transfer(
+        _ removal: BoardEdit, from source: BoardSession, _ insertion: BoardEdit, to target: BoardSession
+    )
+        -> Bool
+    {
+        if let issue = source.rejectTransfer?(removal) {
+            source.editError = issue
+            return false
+        }
+        guard source !== target, source.accepts(removal), target.accepts(insertion) else { return false }
+        let transfer = Transfer(from: source, to: target)
+        for (session, edit) in [(source, removal), (target, insertion)] {
+            let inverse = session.applyAccepted(edit)
+            session.record(
+                HistoryEntry(edit: inverse, appliedTo: session.board, action: "Move Branches", transfer: transfer))
+        }
+        source.didChange?()
+        target.didChange?()
+        return true
+    }
+
+    private func replayHistory(undoing: Bool) {
+        guard let entry = (undoing ? undoStack : redoStack).last, entry.transfer?.isAvailable != false else { return }
+        guard let link = entry.transfer else {
+            let edit = entry.replay(on: board)
+            guard accepts(edit) else { return }
+            advanceHistory(entry, edit: edit, undoing: undoing)
+            didChange?()
+            return
+        }
+        guard let other = link.otherBoard(than: self) else { return }
+        let history = undoing ? other.undoStack : other.redoStack
+        guard let peer = history.last, peer.transfer === link else {
+            editError = "First \(undoing ? "undo" : "redo") the newer changes in “\(other.name)”."
+            return
+        }
+        let movingOut = (undoing ? link.destination : link.source) === self
+        let (sender, removal, receiver, insertion) = movingOut ? (self, entry, other, peer) : (other, peer, self, entry)
+        let outgoing = removal.replay(on: sender.board)
+        var incoming = insertion.replay(on: receiver.board)
+        removal.carryLiveNodes(removing: outgoing, from: sender.board, into: &incoming)
+        if let issue = sender.rejectTransfer?(outgoing) {
+            editError = issue
+            return
+        }
+        for (session, edit) in [(sender, outgoing), (receiver, incoming)] {
+            guard session.accepts(edit) else {
+                editError = session.editError ?? "Restore “\(session.name)” before moving its branches."
+                return
+            }
+        }
+        sender.advanceHistory(removal, edit: outgoing, undoing: undoing)
+        receiver.advanceHistory(insertion, edit: incoming, undoing: undoing)
+        sender.didChange?()
+        receiver.didChange?()
+    }
+
+    private func advanceHistory(_ entry: HistoryEntry, edit: BoardEdit, undoing: Bool) {
+        let inverse = applyAccepted(edit)
+        let reverse = HistoryEntry(
+            edit: inverse, appliedTo: board, action: entry.action, uses: entry.uses, transfer: entry.transfer)
+        if undoing {
+            undoStack.removeLast()
+            markerUsage.remove(entry.uses)
+            redoStack.append(reverse)
+            for id in entry.agentTopics { clearAgentHighlight(for: id) }
+            if agentEditNotice?.undoTime == entry.time { agentEditNotice = nil }
+        } else {
+            redoStack.removeLast()
+            markerUsage.add(entry.uses)
+            undoStack.append(reverse)
+        }
     }
 
     private func record(_ entry: HistoryEntry) {
         undoStack.append(entry)
-        if undoStack.count > 100 { undoStack.removeFirst() }
+        if undoStack.count > 100 { undoStack.removeFirst().transfer?.isAvailable = false }
+        for old in redoStack { old.transfer?.isAvailable = false }
         redoStack.removeAll()
     }
 
     private func applyChange(_ edit: BoardEdit) -> BoardEdit? {
-        guard !isReadOnly else { return nil }
+        guard accepts(edit) else { return nil }
+        return applyAccepted(edit)
+    }
+
+    private func accepts(_ edit: BoardEdit) -> Bool {
+        guard !isReadOnly else { return false }
         if board.nodes.count + edit.nodes.count > MindMapBoard.maximumNodeCount {
             var existsAfterEdit: [UUID: Bool] = [:]
             for replacement in edit.nodes { existsAfterEdit[replacement.id] = replacement.node != nil }
@@ -200,27 +354,57 @@ final class BoardSession: Identifiable {
             }
             guard count <= MindMapBoard.maximumNodeCount else {
                 editError = boardNodeLimitMessage
-                return nil
+                return false
             }
         }
         editError = rejectEdit?(board, edit)
-        guard editError == nil else { return nil }
-        let inverse = board.apply(edit)
-        // Progress, project notes, and board names do not affect the canvas geometry.
-        var needsLayout = edit.roots != nil && inverse.roots != board.roots
-        for (replacement, previous) in zip(edit.nodes, inverse.nodes) {
-            if !needsLayout, let before = previous.node, let after = replacement.node {
-                needsLayout =
-                    before.children != after.children || before.isCollapsed != after.isCollapsed
-                    || before.content.kind != after.content.kind
-                    || (after.content.kind.supportsMarkers
-                        && (before.markers.tags != after.markers.tags
-                            || before.markers.leadingCount != after.markers.leadingCount))
-                    || (after.content.kind != .note && before.title != after.title)
-                    || before.worktreeNameSuggestion != after.worktreeNameSuggestion
-            } else if previous.node == nil || replacement.node == nil {
-                needsLayout = true
+        return editError == nil
+    }
+
+    func rememberBranchHeights(in layout: MapLayout, including root: UUID? = nil) {
+        guard root != nil || board.branchLayoutCount > 0 else {
+            measuredBranchHeights.removeAll()
+            return
+        }
+        var heights: [UUID: CGFloat] = [:]
+        for placement in board.roots {
+            guard let owner = board.nodes[placement.id], owner.id == root || owner.branchLayout != nil else { continue }
+            for child in owner.children {
+                heights[child] = layout.nodes[child]?.subtreeBounds.height ?? measuredBranchHeights[child]
             }
+        }
+        measuredBranchHeights = heights
+    }
+
+    private func changesGeometry(_ before: MapNode?, _ after: MapNode?) -> Bool {
+        guard let before, let after else { return true }
+        return before.children != after.children || before.isCollapsed != after.isCollapsed
+            || before.branchLayout != after.branchLayout || before.content.kind != after.content.kind
+            || (after.content.kind.supportsMarkers
+                && (before.markers.tags != after.markers.tags
+                    || before.markers.leadingCount != after.markers.leadingCount))
+            || (after.content.kind != .note && before.title != after.title)
+            || before.worktreeNameSuggestion != after.worktreeNameSuggestion
+    }
+
+    private func applyAccepted(_ edit: BoardEdit) -> BoardEdit {
+        var needsLayout = edit.roots.map { $0 != board.roots } ?? false
+        var visited = Set<UUID>()
+        for replacement in edit.nodes {
+            if needsLayout && measuredBranchHeights.isEmpty { break }
+            guard changesGeometry(board.nodes[replacement.id], replacement.node) else { continue }
+            needsLayout = true
+            // Another edit can arrive before the canvas publishes the new measurements.
+            if !measuredBranchHeights.isEmpty {
+                var current: UUID? = replacement.id
+                while let id = current, visited.insert(id).inserted {
+                    if measuredBranchHeights.removeValue(forKey: id) != nil { break }
+                    current = board.parents[id]
+                }
+            }
+        }
+        let inverse = board.apply(edit, branchHeights: measuredBranchHeights)
+        for replacement in edit.nodes {
             let location = Self.gitProjectLocation(replacement.node)
             if gitProjectLocations[replacement.id] != location {
                 gitProjectLocations[replacement.id] = location
@@ -322,9 +506,22 @@ final class WorkspaceStore {
         case loading, saved, saving, failed
     }
 
+    enum EditTarget {
+        case topic, relationship, boundary
+
+        func labelEdit(on board: MindMapBoard, id: UUID, text: String) -> BoardEdit? {
+            switch self {
+            case .relationship: board.labelingRelationship(id, with: text)
+            case .boundary: board.titlingBoundary(id, with: text)
+            case .topic: nil
+            }
+        }
+    }
+
     private struct EditKey: Hashable {
         let boardID: UUID
         let nodeID: UUID
+        var target: EditTarget = .topic
     }
 
     private struct EditingSession {
@@ -358,6 +555,45 @@ final class WorkspaceStore {
     }
     private(set) var errorMessage: String?
     private(set) var deletedBoards: [BoardDeletion] = []
+    struct BranchCut {
+        let boardID: UUID
+        let roots: Set<UUID>
+        let topics: Set<UUID>
+        let pasteboard: NSPasteboard
+        let changeCount: Int
+
+        func matches(_ clipboard: NSPasteboard) -> Bool {
+            clipboard.name == pasteboard.name && clipboard.changeCount == changeCount
+        }
+    }
+
+    private(set) var branchCut: BranchCut?
+    @ObservationIgnored private var clipboardWatch: Task<Void, Never>?
+
+    func beginBranchCut(on boardID: UUID, forest: MindMapBoard, pasteboard: NSPasteboard) {
+        cancelBranchCut()
+        let cut = BranchCut(
+            boardID: boardID, roots: Set(forest.roots.map(\.id)), topics: Set(forest.nodes.keys),
+            pasteboard: pasteboard, changeCount: pasteboard.changeCount)
+        branchCut = cut
+        // AppKit does not notify a pasteboard writer when another app replaces its contents.
+        clipboardWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard self != nil else { return }
+                if !cut.matches(pasteboard) {
+                    self?.cancelBranchCut()
+                    return
+                }
+            }
+        }
+    }
+
+    func cancelBranchCut() {
+        clipboardWatch?.cancel()
+        clipboardWatch = nil
+        branchCut = nil
+    }
     var lastBoardDeletionTime: ContinuousClock.Instant? { deletedBoards.last?.time }
     @ObservationIgnored var cameras: [UUID: MapCamera] = [:]
     @ObservationIgnored private(set) var selections: [UUID: Set<UUID>] = [:]
@@ -475,6 +711,7 @@ final class WorkspaceStore {
         guard !isReadOnly, let index = boards.firstIndex(where: { $0.id == id }) else { return }
         guard !hasActiveWork(in: id) else { return }
         commitEdits(in: id)
+        if branchCut?.boardID == id { cancelBranchCut() }
         let session = boards.remove(at: index)
         // Indices include the deleted boards so they can be restored in any order.
         var slot = index
@@ -680,16 +917,16 @@ final class WorkspaceStore {
     }
 
     /// A node has one editing owner. Taking over commits the previous owner's native editor first.
-    func beginEditing(nodeID: UUID, boardID: UUID, commit: @escaping () -> Void) -> UUID {
-        let key = EditKey(boardID: boardID, nodeID: nodeID)
+    func beginEditing(nodeID: UUID, boardID: UUID, target: EditTarget = .topic, commit: @escaping () -> Void) -> UUID {
+        let key = EditKey(boardID: boardID, nodeID: nodeID, target: target)
         editingSessions[key]?.commit()
         let token = UUID()
         editingSessions[key] = EditingSession(token: token, commit: commit)
         return token
     }
 
-    func rememberDraft(_ text: String, nodeID: UUID, boardID: UUID, token: UUID) {
-        let key = EditKey(boardID: boardID, nodeID: nodeID)
+    func rememberDraft(_ text: String, nodeID: UUID, boardID: UUID, token: UUID, target: EditTarget = .topic) {
+        let key = EditKey(boardID: boardID, nodeID: nodeID, target: target)
         guard !isReadOnly, var edit = editingSessions[key], edit.token == token, edit.text != text else { return }
         edit.text = text
         editingSessions[key] = edit
@@ -713,8 +950,8 @@ final class WorkspaceStore {
         scheduleSave()
     }
 
-    func endEditing(nodeID: UUID, boardID: UUID, token: UUID) {
-        let key = EditKey(boardID: boardID, nodeID: nodeID)
+    func endEditing(nodeID: UUID, boardID: UUID, token: UUID, target: EditTarget = .topic) {
+        let key = EditKey(boardID: boardID, nodeID: nodeID, target: target)
         guard let edit = editingSessions[key], edit.token == token else { return }
         editingSessions.removeValue(forKey: key)
         if edit.hasDraft { scheduleSave() }
@@ -747,6 +984,7 @@ final class WorkspaceStore {
         let session = BoardSession(board)
         session.isReadOnly = isReadOnly
         session.didChange = { [weak self] in self?.scheduleSave() }
+        session.rejectTransfer = { [weak self, id = board.id] edit in self?.transferProblem(removing: edit, from: id) }
         session.rejectEdit = { [weak self] board, edit in self?.rejection(of: edit, on: board) }
         return session
     }
@@ -757,6 +995,12 @@ final class WorkspaceStore {
             guard !pending.isEmpty else { return session.board }
             var board = session.board
             let replacements = pending.compactMap { key, edit -> NodeReplacement? in
+                if key.target != .topic {
+                    if let text = edit.text, let change = key.target.labelEdit(on: board, id: key.nodeID, text: text) {
+                        board.apply(change)
+                    }
+                    return nil
+                }
                 guard var node = board.nodes[key.nodeID] else { return nil }
                 if let markers = edit.draftMarkers { node.markers = markers }
                 if let snapshot = edit.documentSnapshot {

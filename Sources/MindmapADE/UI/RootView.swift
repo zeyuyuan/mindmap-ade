@@ -183,7 +183,8 @@ private struct BoardCanvasContent: View {
             let canvasWidth = rightPaneWidth.map { max(0, available - $0) } ?? geometry.size.width
             HStack(spacing: 0) {
                 MindMapCanvas(
-                    session: session, workspace: workspace, actions: actions, revision: session.revision,
+                    session: session, workspace: workspace, actions: actions, branchCut: workspace.branchCut,
+                    revision: session.revision,
                     runtimeDetails: runtimeDetails, activePaneNodeID: rightPane?.address.nodeID,
                     agentEditedTopics: session.agentEditedTopics,
                     agentRunStates: workspace.agentRunStates(in: session.id)
@@ -357,6 +358,7 @@ private struct BoardCanvasContent: View {
     private var activeCanvasNotice: String? {
         if let hint = actions.dropHint { return hint }
         if actions.hint != EditorActions.defaultHint { return actions.hint }
+        if workspace.branchCut != nil { return "Select a destination and paste to move · Esc to cancel" }
         guard let notice = session.agentEditNotice else { return nil }
         let undoTargetsAgentEdit =
             actions.canUndo && !actions.isEditingTopic && !actions.shouldUndoBoardDeletion

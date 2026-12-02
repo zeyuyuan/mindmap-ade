@@ -70,7 +70,7 @@ final class TopicLayer {
         isHovered: Bool, showsExpandedDisclosure: Bool, isDisclosureHovered: Bool,
         scale: CGFloat, contentsScale: CGFloat, runtimeDetail: String?, resourceIcon: CGImage?,
         resourceTileColor: CGColor?, isEditingTitle: Bool,
-        agentRunState: AgentRun.State?, agentSummary: AgentBranchSummary?
+        agentRunState: AgentRun.State?, agentSummary: AgentBranchSummary?, side: BranchSide = .right
     ) {
         let title = node.title
         let detail = runtimeDetail ?? node.detail
@@ -230,7 +230,8 @@ final class TopicLayer {
         disclosureLayer.strokeColor = disclosureStroke.cgColor
         disclosureGlyph.strokeColor = disclosureForeground.cgColor
         if showsDisclosure {
-            let frame = CanvasStyle.disclosureFrame(for: bounds, hiddenCount: isCollapsed ? descendantCount : 0)
+            let frame = CanvasStyle.disclosureFrame(
+                for: bounds, hiddenCount: isCollapsed ? descendantCount : 0, side: side)
             disclosureLayer.frame = frame
             disclosureGlyph.frame = frame
             disclosureLayer.path = CGPath(
@@ -267,7 +268,7 @@ final class TopicLayer {
         }
         configureAgentSummary(
             !hasChildren || hidesText || !isCollapsed ? nil : agentSummary, hiddenCount: descendantCount,
-            contentsScale: contentsScale)
+            contentsScale: contentsScale, side: side)
     }
 
     private static func makeAttributedDetail(_ detail: String, isGitChanges: Bool) -> NSAttributedString {
@@ -373,7 +374,9 @@ final class TopicLayer {
         dot.isHidden = false
     }
 
-    private func configureAgentSummary(_ summary: AgentBranchSummary?, hiddenCount: Int, contentsScale: CGFloat) {
+    private func configureAgentSummary(
+        _ summary: AgentBranchSummary?, hiddenCount: Int, contentsScale: CGFloat, side: BranchSide
+    ) {
         guard let summary else {
             agentSummaryText?.layer.superlayer?.isHidden = true
             return
@@ -403,7 +406,8 @@ final class TopicLayer {
         case .interrupted: toneColor = .systemOrange
         }
         badge.isHidden = false
-        badge.frame = CanvasStyle.agentSummaryFrame(for: layer.bounds, hiddenCount: hiddenCount, width: summary.width)
+        badge.frame = CanvasStyle.agentSummaryFrame(
+            for: layer.bounds, hiddenCount: hiddenCount, width: summary.width, side: side)
         badge.backgroundColor =
             (CanvasStyle.cardBackgroundColor.blended(
                 withFraction: CanvasStyle.isDarkAppearance ? 0.14 : 0.08, of: toneColor)
@@ -549,8 +553,11 @@ final class MapRenderer {
     // Bound layer count while retaining curved paths and caching batches across camera updates.
     private let edgesPerBatch = 256
     private let world = CALayer()
+    let relationships = RelationshipRenderer()
+    let boundaries = BoundaryRenderer()
     private let marquee = CAShapeLayer()
     private let dropIndicator = CAShapeLayer()
+    private let relationshipHandle = CAShapeLayer()
     private var trees: [UUID: CALayer] = [:]
     private var topics: [UUID: TopicLayer] = [:]
     private var connectorBatches: [BatchKey: ConnectorBatch] = [:]
@@ -562,6 +569,8 @@ final class MapRenderer {
     init(layer: CALayer) {
         world.anchorPoint = .zero
         layer.addSublayer(world)
+        relationships.layer.zPosition = -2
+        boundaries.layer.zPosition = -3
         for overlay in [marquee, dropIndicator] {
             overlay.fillColor = NSColor.controlAccentColor.withAlphaComponent(CanvasStyle.selectionOpacity).cgColor
             overlay.strokeColor = NSColor.controlAccentColor.cgColor
@@ -571,6 +580,8 @@ final class MapRenderer {
         }
         dropIndicator.lineWidth = CanvasStyle.dropOutlineWidth
         dropIndicator.lineCap = .round
+        relationshipHandle.zPosition = 11
+        layer.addSublayer(relationshipHandle)
     }
 
     private func resourceIcons(contentsScale: CGFloat) -> [IconCacheKey: CGImage] {
@@ -613,9 +624,11 @@ final class MapRenderer {
         selection: Set<UUID>, backingScale: CGFloat, drag: MapDragPreview? = nil,
         runtimeDetails: [UUID: String] = [:], editingTitleIDs: Set<UUID> = [], activePaneNodeID: UUID? = nil,
         agentEditedTopics: [UUID: ContinuousClock.Instant] = [:], focusedTopics: Set<UUID>? = nil,
+        cutTopics: Set<UUID> = [],
         agentSummaries: [UUID: AgentBranchSummary] = [:],
         hoveredNodeID: UUID? = nil, hoveredDisclosureID: UUID? = nil,
-        agentRunStates: [UUID: AgentRun.State] = [:]
+        agentRunStates: [UUID: AgentRun.State] = [:], selectedRelationship: UUID? = nil, selectedBoundary: UUID? = nil,
+        revision: Int? = nil
     ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -625,6 +638,23 @@ final class MapRenderer {
 
         let query = camera.worldRect(
             viewport.insetBy(dx: -CanvasStyle.viewportOverscan, dy: -CanvasStyle.viewportOverscan))
+        if board.boundaries.isEmpty {
+            boundaries.layer.removeFromSuperlayer()
+        } else if boundaries.layer.superlayer == nil {
+            world.addSublayer(boundaries.layer)
+        }
+        boundaries.update(
+            board: board, revision: revision, layout: layout, query: query, drag: drag,
+            selected: selectedBoundary, focused: focusedTopics, summaries: agentSummaries, scale: camera.scale,
+            backing: backingScale)
+        if board.relationships.isEmpty {
+            relationships.layer.removeFromSuperlayer()
+        } else if relationships.layer.superlayer == nil {
+            world.addSublayer(relationships.layer)
+        }
+        relationships.update(
+            board: board, revision: revision, layout: layout, query: query, drag: drag, selected: selectedRelationship,
+            focused: focusedTopics, scale: camera.scale, backing: backingScale)
         let minimumExtent =
             camera.scale < CanvasStyle.textDetailScale ? CanvasStyle.overviewBranchExtent / camera.scale : 0
         var visible = Set(layout.visibleNodes(in: query, minimumSubtreeExtent: minimumExtent))
@@ -691,7 +721,10 @@ final class MapRenderer {
                 topic.layer.opacity = CanvasStyle.draggedTopicOpacity
                 topic.layer.zPosition = 4
             } else {
-                topic.layer.opacity = focusedTopics?.contains(id) == false ? CanvasStyle.unfocusedBranchOpacity : 1
+                topic.layer.opacity =
+                    focusedTopics?.contains(id) == false
+                    ? CanvasStyle.unfocusedBranchOpacity
+                    : (cutTopics.contains(id) ? CanvasStyle.cutTopicOpacity : 1)
                 topic.layer.zPosition = isSelected ? 2 : (isHovered ? 1 : 0)
             }
             let kind = node.content.kind
@@ -713,7 +746,7 @@ final class MapRenderer {
                 resourceIcon: icons?[iconKey], resourceTileColor: tileColor,
                 isEditingTitle: isEditingTitle,
                 agentRunState: kind == .agent ? agentRunStates[id] : nil,
-                agentSummary: agentSummaries[id]
+                agentSummary: agentSummaries[id], side: placement.side
             )
             topic.configureBackground(
                 showsCard: !isEditingTitle || kind.isResource, depth: placement.depth, kind: kind,
@@ -759,8 +792,11 @@ final class MapRenderer {
                 let childOffset = branchOffset(child)
                 let parentOffset = branchOffset(parent)
                 let start = CGPoint(
-                    x: parent.frame.maxX + parentOffset.width, y: parent.frame.midY + parentOffset.height)
-                let end = CGPoint(x: child.frame.minX + childOffset.width, y: child.frame.midY + childOffset.height)
+                    x: child.side.outerEdge(of: parent.frame) + parentOffset.width,
+                    y: parent.frame.midY + parentOffset.height)
+                let end = CGPoint(
+                    x: child.side.innerEdge(of: child.frame) + childOffset.width,
+                    y: child.frame.midY + childOffset.height)
                 let box = CGRect(
                     x: min(start.x, end.x), y: min(start.y, end.y) - CanvasStyle.rootEdgeWidth,
                     width: max(abs(end.x - start.x), 1),
@@ -833,17 +869,35 @@ final class MapRenderer {
         CATransaction.commit()
     }
 
-    func showDropTarget(_ indicator: MapDropIndicator?) {
+    func showConnectionPreview(_ route: RelationshipRoute?, scale: CGFloat, backing: CGFloat) {
+        relationships.showPreview(route, in: world, scale: scale, backing: backing)
+    }
+
+    func showRelationshipHandle(at point: CGPoint?) {
+        guard let point else {
+            if relationshipHandle.path != nil { relationshipHandle.path = nil }
+            return
+        }
+        let radius = CanvasStyle.relationshipHandleDiameter / 2
+        let frame = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+        relationshipHandle.path = CGPath(ellipseIn: frame, transform: nil)
+        relationshipHandle.fillColor = CanvasStyle.canvasBackgroundColor.cgColor
+        relationshipHandle.strokeColor = NSColor.controlAccentColor.cgColor
+        relationshipHandle.lineWidth = CanvasStyle.selectedBorderWidth
+    }
+
+    func showDropTarget(_ indicator: MapDropIndicator?, connecting: Bool = false) {
         guard indicator != nil || dropIndicator.path != nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let accent = NSColor.controlAccentColor
         dropIndicator.strokeColor = accent.cgColor
+        dropIndicator.lineWidth = connecting ? CanvasStyle.selectedBorderWidth : CanvasStyle.dropOutlineWidth
         switch indicator {
         case .child(let rect, let radius):
-            let padding = CanvasStyle.dropOutlinePadding
-            dropIndicator.fillColor = accent.withAlphaComponent(CanvasStyle.selectionOpacity).cgColor
+            let padding = connecting ? 0 : CanvasStyle.dropOutlinePadding
+            dropIndicator.fillColor = connecting ? nil : accent.withAlphaComponent(CanvasStyle.selectionOpacity).cgColor
             dropIndicator.path = CGPath(
                 roundedRect: rect.insetBy(dx: -padding, dy: -padding),
                 cornerWidth: radius + padding, cornerHeight: radius + padding,

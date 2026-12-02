@@ -7,30 +7,93 @@ struct BranchDrag {
         case root
         case child(UUID)
         case sibling(UUID, after: Bool)
+        case mainBranch(root: UUID, side: BranchSide, before: UUID?, line: CGRect)
         case invalid(ResourcePlacementProblem?)
+    }
+
+    /// Keep sorted drop slots for the duration of a drag. Pointer movement only searches one column.
+    private struct SideDrop {
+        let root: PlacedNode
+        let group: Set<UUID>
+        let moved: Set<UUID>
+        let sourceSides: Set<BranchSide>
+        let columns: [BranchSide: [PlacedNode]]
+        let reach: CGFloat
+
+        init?(branches: Set<UUID>, descendants: Set<UUID>, board: MindMapBoard, layout: MapLayout) {
+            guard let first = branches.first, let parent = board.parents[first],
+                let root = layout.nodes[parent], root.isTwoSidedRoot,
+                branches.allSatisfy({ board.parents[$0] == parent })
+            else { return nil }
+            self.root = root
+            let group = board.mainBranchesSharingBoundaries(with: branches, under: parent)
+            self.group = group
+            moved = group.subtracting(branches).reduce(into: descendants) { $0.formUnion(board.descendants(of: $1)) }
+            sourceSides = Set(branches.compactMap { layout.nodes[$0]?.side })
+            let children = root.children.compactMap { layout.nodes[$0] }
+            columns = Dictionary(grouping: children.filter { !group.contains($0.id) }, by: \.side)
+            reach = MapMetrics.horizontalGap + max(children.map(\.frame.width).max() ?? 0, MapMetrics.minimumNodeWidth)
+        }
+
+        func target(at point: CGPoint, hit: PlacedNode?) -> Target? {
+            let side: BranchSide = point.x < root.frame.midX ? .left : .right
+            guard sourceSides.count > 1 || !sourceSides.contains(side),
+                abs(point.x - side.outerEdge(of: root.frame)) <= reach,
+                point.y >= root.subtreeBounds.minY - MapMetrics.rootGap,
+                point.y <= root.subtreeBounds.maxY + MapMetrics.rootGap
+            else { return nil }
+            if let hit, hit.id != root.id {
+                guard hit.rootID == root.id, hit.depth == 1, hit.side == side,
+                    !group.contains(hit.id)
+                else { return nil }
+                // The center of a card remains the explicit attach-as-child target.
+                let relative = (point.y - hit.frame.minY) / hit.frame.height
+                if (0.25...0.75).contains(relative) { return nil }
+            }
+            let column = columns[side] ?? []
+            var lower = 0
+            var upper = column.count
+            while lower < upper {
+                let index = lower + (upper - lower) / 2
+                if column[index].frame.midY < point.y { lower = index + 1 } else { upper = index }
+            }
+            let next = lower < column.count ? column[lower] : nil
+            let adjacent = next ?? column.last
+            let x = adjacent?.frame.minX ?? side.childX(width: MapMetrics.minimumNodeWidth, of: root.frame)
+            let y =
+                next.map { $0.subtreeBounds.minY - MapMetrics.verticalGap / 2 }
+                ?? column.last.map { $0.subtreeBounds.maxY + MapMetrics.verticalGap / 2 } ?? root.frame.midY
+            let line = CGRect(x: x, y: y, width: adjacent?.frame.width ?? MapMetrics.minimumNodeWidth, height: 0)
+            return .mainBranch(root: root.id, side: side, before: next?.id, line: line)
+        }
     }
 
     let ids: Set<UUID>
     let rootIDs: Set<UUID>
     let noteIDs: Set<UUID>
     private let movedIDs: Set<UUID>
+    private let sideDrop: SideDrop?
     private let resources: [UUID: BranchResources]
     var offset = CGSize.zero
     var target: Target?
     var didPan = false
 
-    init?(selection: Set<UUID>, board: MindMapBoard) {
+    init?(selection: Set<UUID>, board: MindMapBoard, layout: MapLayout = .empty) {
         let branches = board.topLevelSelection(selection)
         guard !branches.isEmpty else { return nil }
         ids = Set(branches)
         noteIDs = ids.filter { board.nodes[$0]?.content.kind == .note }
         rootIDs = ids.intersection(board.roots.map(\.id))
         movedIDs = branches.reduce(into: Set<UUID>()) { $0.formUnion(board.descendants(of: $1)) }
+        sideDrop = SideDrop(branches: ids, descendants: movedIDs, board: board, layout: layout)
         resources = board.resources(in: branches)
     }
 
     var preview: MapDragPreview {
-        MapDragPreview(topLevelIDs: ids, rootIDs: rootIDs, movedIDs: movedIDs, offset: offset)
+        if case .mainBranch = target, let sideDrop {
+            return MapDragPreview(topLevelIDs: sideDrop.group, rootIDs: [], movedIDs: sideDrop.moved, offset: offset)
+        }
+        return MapDragPreview(topLevelIDs: ids, rootIDs: rootIDs, movedIDs: movedIDs, offset: offset)
     }
 
     func target(at world: CGPoint, layout: MapLayout, board: MindMapBoard, scale: CGFloat) -> Target {
@@ -38,6 +101,7 @@ struct BranchDrag {
         let hit = layout.hitTest(world, excluding: ids)
         if let hit, movedIDs.contains(hit) { return .invalid(nil) }
         if let hit, board.nodes[hit]?.content.kind == .note { return validated(.root, under: nil, in: board) }
+        if let target = sideDrop?.target(at: world, hit: hit.flatMap { layout.nodes[$0] }) { return target }
         guard
             let node = hit.flatMap({ layout.nodes[$0] })
                 ?? nearbyNode(at: world, layout: layout, board: board, scale: scale)
@@ -97,7 +161,11 @@ struct BranchDrag {
             let siblings = parent.flatMap { board.nodes[$0]?.children } ?? board.roots.map(\.id)
             let filtered = siblings.filter { !branches.contains($0) }
             guard let index = filtered.firstIndex(of: target) else { return nil }
-            edit = board.movingBranches(branches, to: parent, at: index + (after ? 1 : 0), positions: positions)
+            edit = board.movingBranches(
+                branches, to: parent, at: index + (after ? 1 : 0), positions: positions,
+                on: parent.flatMap { board.mainBranchSide(target, under: $0) })
+        case .mainBranch(let root, let side, let before, _):
+            return board.movingMainBranches(branches, under: root, to: side, before: before)
         case .invalid, nil:
             return nil
         }

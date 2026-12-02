@@ -3,6 +3,31 @@ import Foundation
 import MindMapCore
 
 extension WorkspaceStore {
+    func transferBranches(
+        _ ids: Set<UUID>, from source: BoardSession, to target: BoardSession, under parent: UUID?,
+        positions: [UUID: CGPoint]
+    ) throws {
+        let board = source.board
+        guard let forest = board.copiedBranches(ids), let removal = board.deleting(ids) else {
+            throw BranchPasteError.incompatibleLocation
+        }
+        let insertion = try target.board.receivingBranches(forest, from: board, under: parent, rootPositions: positions)
+        guard BoardSession.transfer(removal, from: source, insertion.edit, to: target) else {
+            throw WorkspaceIssue(source.editError ?? target.editError ?? "The branches could not be moved.")
+        }
+    }
+
+    func transferProblem(removing edit: BoardEdit, from boardID: UUID) -> String? {
+        for change in edit.nodes where change.node == nil {
+            let address = NodeAddress(boardID: boardID, nodeID: change.id)
+            if agentRuns[address] != nil || terminals[address] != nil {
+                return "This conversation belongs to its board. Use Copy to create an Agent draft on another board."
+            }
+            if operations.contains(address) { return "Wait for the operation on this branch to finish." }
+        }
+        return nil
+    }
+
     func runtimeDetails(in boardID: UUID) -> [UUID: String] {
         var details: [UUID: String] = [:]
         for (address, run) in agentRuns where address.boardID == boardID {

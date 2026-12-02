@@ -94,6 +94,19 @@ class CommandTextView: NSTextView {
         defer { isPasting = false }
         super.paste(sender)
     }
+
+    override func pasteAsPlainText(_ sender: Any?) { pastePlainText(from: .general) }
+
+    func pastePlainText(from pasteboard: NSPasteboard) {
+        guard isEditable, !hasMarkedText(), let text = pasteboard.plainTextForPasting, !text.isEmpty else { return }
+        closeCommands()
+        insertLiteralText(text)
+    }
+
+    func insertLiteralText(_ text: String) {
+        super.insertText(text, replacementRange: selectedRange())
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         list.removeFromSuperview()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
